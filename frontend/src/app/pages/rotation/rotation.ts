@@ -158,7 +158,7 @@ function phaseOf(state: RotationState): Phase {
         </details>
 
         <div class="actions">
-          <button type="button" (click)="plan()" [disabled]="!selectedKeyId || busy()">
+          <button class="primary" type="button" (click)="plan()" [disabled]="!selectedKeyId || busy()">
             @if (busy()) { <span class="spinner"></span> }
             {{ dryRun ? 'Plan a dry run' : (approvalRequired ? 'Plan and hold for approval' : 'Plan and start') }}
           </button>
@@ -184,59 +184,61 @@ function phaseOf(state: RotationState): Phase {
       </div>
 
       @if (rotations().length) {
-        <table>
-          <thead>
-            <tr>
-              <th>State</th><th>Key</th><th>Trigger</th>
-              <th>Progress</th><th>Started</th><th></th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (r of rotations(); track r.id) {
-              <tr (click)="select(r)" style="cursor: pointer;">
-                <td>
-                  <span class="phase" [class]="phaseOf(r.state).tone">
-                    {{ phaseOf(r.state).label }}
-                  </span>
-                </td>
-                <td>
-                  {{ keyName(r.old_key_id) }}
-                  @if (r.dry_run) { <span class="small faint"> · dry run</span> }
-                </td>
-                <td class="small">{{ r.trigger }}</td>
-                <td>
-                  <span class="wave-tag">
-                    {{ r.targets_retired }}/{{ r.targets_total }} retired
-                    @if (r.targets_failed) { <span style="color: var(--danger);"> · {{ r.targets_failed }} failed</span> }
-                  </span>
-                  <div class="progress">
-                    @for (i of bar(r); track $index) { <i [class]="i"></i> }
-                  </div>
-                </td>
-                <td class="small faint">{{ r.created_at | date: 'short' }}</td>
-                <td style="text-align: right;">
-                  @if (r.state === 'planned') {
-                    <button class="sm" type="button" (click)="start(r, $event)"
-                            [disabled]="busyId() !== null"
-                            title="Begin adding the new key to every server">
-                      @if (busyId() === r.id) { <span class="spinner"></span> } Start
-                    </button>
-                  }
-                  @if (r.state === 'awaiting_approval') {
-                    <button class="sm" type="button" (click)="approve(r, $event)" [disabled]="busyId() !== null">
-                      @if (busyId() === r.id) { <span class="spinner"></span> } Approve
-                    </button>
-                  }
-                  @if (inFlight(r)) {
-                    <button class="ghost sm" type="button" (click)="abort(r, $event)" [disabled]="busyId() !== null">
-                      @if (busyId() === r.id) { <span class="spinner"></span> } Abort
-                    </button>
-                  }
-                </td>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>State</th><th>Key</th><th>Trigger</th>
+                <th>Progress</th><th>Started</th><th></th>
               </tr>
-            }
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              @for (r of rotations(); track r.id) {
+                <tr (click)="select(r)" style="cursor: pointer;">
+                  <td>
+                    <span class="phase" [class]="phaseOf(r.state).tone">
+                      {{ phaseOf(r.state).label }}
+                    </span>
+                  </td>
+                  <td>
+                    {{ keyName(r.old_key_id) }}
+                    @if (r.dry_run) { <span class="small faint"> · dry run</span> }
+                  </td>
+                  <td class="small">{{ r.trigger }}</td>
+                  <td>
+                    <span class="wave-tag">
+                      {{ r.targets_retired }}/{{ r.targets_total }} retired
+                      @if (r.targets_failed) { <span style="color: var(--danger);"> · {{ r.targets_failed }} failed</span> }
+                    </span>
+                    <div class="progress">
+                      @for (i of bar(r); track $index) { <i [class]="i"></i> }
+                    </div>
+                  </td>
+                  <td class="small faint">{{ r.created_at | date: 'short' }}</td>
+                  <td style="text-align: right;">
+                    @if (r.state === 'planned') {
+                      <button class="sm" type="button" (click)="start(r, $event)"
+                              [disabled]="busyId() !== null"
+                              title="Begin adding the new key to every server">
+                        @if (busyId() === r.id) { <span class="spinner"></span> } Start
+                      </button>
+                    }
+                    @if (r.state === 'awaiting_approval') {
+                      <button class="sm" type="button" (click)="approve(r, $event)" [disabled]="busyId() !== null">
+                        @if (busyId() === r.id) { <span class="spinner"></span> } Approve
+                      </button>
+                    }
+                    @if (inFlight(r)) {
+                      <button class="ghost sm" type="button" (click)="abort(r, $event)" [disabled]="busyId() !== null">
+                        @if (busyId() === r.id) { <span class="spinner"></span> } Abort
+                      </button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
       } @else {
         <div class="empty">No rotations yet.</div>
       }
@@ -287,35 +289,37 @@ function phaseOf(state: RotationState): Phase {
           </p>
 
           @if (targets().length) {
-            <table>
-              <thead><tr><th>Server</th><th>Login</th><th>Wave</th><th>Phase</th><th>Note</th></tr></thead>
-              <tbody>
-                @for (t of targets(); track t.target_id + t.principal_id) {
-                  <tr>
-                    <td>{{ t.target_name }}</td>
-                    <td class="small">{{ t.username }}</td>
-                    <td class="wave-tag">{{ t.wave }}</td>
-                    <td>
-                      <span class="phase"
-                            [class.info]="t.state === 'pending'"
-                            [class.ok]="t.state === 'verified' || t.state === 'retired'"
-                            [class.danger]="t.state === 'failed'"
-                            [class.neutral]="t.state === 'skipped'">
-                        @switch (t.state) {
-                          @case ('pending') { waiting }
-                          @case ('staged') { new key added }
-                          @case ('verified') { new key works }
-                          @case ('retired') { old key removed }
-                          @case ('failed') { failed }
-                          @case ('skipped') { skipped }
-                        }
-                      </span>
-                    </td>
-                    <td class="small faint">{{ t.error || '' }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Server</th><th>Login</th><th>Wave</th><th>Phase</th><th>Note</th></tr></thead>
+                <tbody>
+                  @for (t of targets(); track t.target_id + t.principal_id) {
+                    <tr>
+                      <td>{{ t.target_name }}</td>
+                      <td class="small">{{ t.username }}</td>
+                      <td class="wave-tag">{{ t.wave }}</td>
+                      <td>
+                        <span class="phase"
+                              [class.info]="t.state === 'pending'"
+                              [class.ok]="t.state === 'verified' || t.state === 'retired'"
+                              [class.danger]="t.state === 'failed'"
+                              [class.neutral]="t.state === 'skipped'">
+                          @switch (t.state) {
+                            @case ('pending') { waiting }
+                            @case ('staged') { new key added }
+                            @case ('verified') { new key works }
+                            @case ('retired') { old key removed }
+                            @case ('failed') { failed }
+                            @case ('skipped') { skipped }
+                          }
+                        </span>
+                      </td>
+                      <td class="small faint">{{ t.error || '' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
           }
         </div>
       </div>
@@ -356,39 +360,41 @@ function phaseOf(state: RotationState): Phase {
         @if (cronError(); as ce) { <div class="notice error">{{ ce }}</div> }
 
         <div class="actions">
-          <button type="button" (click)="createPolicy()" [disabled]="!policyName || busy()">Create schedule</button>
+          <button class="primary" type="button" (click)="createPolicy()" [disabled]="!policyName || busy()">Create schedule</button>
         </div>
 
         @if (policies().length) {
-          <table>
-            <thead><tr><th>Name</th><th>Schedule</th><th>Selector</th><th>Settings</th><th>Next run</th><th></th></tr></thead>
-            <tbody>
-              @for (p of policies(); track p.id) {
-                <tr>
-                  <td>
-                    {{ p.name }}
-                    @if (!p.enabled) { <span class="small faint"> · disabled</span> }
-                  </td>
-                  <td class="small"><code>{{ p.cron_expr || 'age only' }}</code></td>
-                  <td class="small faint">
-                    {{ p.selector.key_tags?.join(', ') || 'any tag' }}
-                    @if (p.max_age_seconds) { · older than {{ days(p.max_age_seconds) }}d }
-                  </td>
-                  <td class="small faint">
-                    soak {{ hours(p.soak_period_seconds) }}h · canary {{ p.canary_percent }}%
-                    @if (p.failure_threshold) { · tolerate {{ p.failure_threshold }}% }
-                    @if (p.approval_required) { · needs approval }
-                  </td>
-                  <td class="small faint">{{ p.next_run_at ? (p.next_run_at | date: 'short') : '—' }}</td>
-                  <td style="text-align: right;">
-                    <button class="ghost sm" type="button" (click)="removePolicy(p)" [disabled]="policyBusyId() !== null">
-                      @if (policyBusyId() === p.id) { <span class="spinner"></span> } Delete
-                    </button>
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Schedule</th><th>Selector</th><th>Settings</th><th>Next run</th><th></th></tr></thead>
+              <tbody>
+                @for (p of policies(); track p.id) {
+                  <tr>
+                    <td>
+                      {{ p.name }}
+                      @if (!p.enabled) { <span class="small faint"> · disabled</span> }
+                    </td>
+                    <td class="small"><code>{{ p.cron_expr || 'age only' }}</code></td>
+                    <td class="small faint">
+                      {{ p.selector.key_tags?.join(', ') || 'any tag' }}
+                      @if (p.max_age_seconds) { · older than {{ days(p.max_age_seconds) }}d }
+                    </td>
+                    <td class="small faint">
+                      soak {{ hours(p.soak_period_seconds) }}h · canary {{ p.canary_percent }}%
+                      @if (p.failure_threshold) { · tolerate {{ p.failure_threshold }}% }
+                      @if (p.approval_required) { · needs approval }
+                    </td>
+                    <td class="small faint">{{ p.next_run_at ? (p.next_run_at | date: 'short') : '—' }}</td>
+                    <td style="text-align: right;">
+                      <button class="ghost sm" type="button" (click)="removePolicy(p)" [disabled]="policyBusyId() !== null">
+                        @if (policyBusyId() === p.id) { <span class="spinner"></span> } Delete
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
         } @else {
           <div class="empty">No schedules. Rotations run on demand until one is created.</div>
         }

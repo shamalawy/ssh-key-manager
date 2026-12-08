@@ -13,7 +13,11 @@ import type { AuditEvent, ChainVerification } from '../../core/models';
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .toolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
-    .detail { font-family: var(--mono); font-size: 0.76rem; color: var(--text-muted); }
+    .detail {
+      font-family: var(--mono); font-size: 0.76rem; color: var(--text-muted);
+      margin: 0; white-space: pre-wrap; word-break: break-word;
+      overflow-x: auto; max-height: 20rem; overflow-y: auto;
+    }
     .hash { font-family: var(--mono); font-size: 0.7rem; color: var(--text-faint); }
     tr.expandable { cursor: pointer; }
   `],
@@ -82,7 +86,7 @@ import type { AuditEvent, ChainVerification } from '../../core/models';
                 @if (expanded() === e.seq) {
                   <tr>
                     <td colspan="7" style="background: var(--bg-input);">
-                      <div class="detail">{{ e.detail | json }}</div>
+                      <pre class="detail">{{ e.detail | json }}</pre>
                       <div class="hash" style="margin-top: 0.5rem;">
                         hash {{ e.hash }}<br />prev {{ e.prev_hash || '(genesis)' }}
                       </div>

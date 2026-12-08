@@ -284,3 +284,62 @@ func systemRole(t *testing.T, name string) SystemRole {
 	t.Fatalf("system role %q not found", name)
 	return SystemRole{}
 }
+
+func TestSubjectCloneIsolation(t *testing.T) {
+	orig := NewSubject(
+		uuid.New(), uuid.New(), "alice",
+		[]Permission{PermKeyRead, PermKeyWrite, PermKeyReveal},
+		[]Permission{PermTargetRead},
+		[]Permission{PermKeyReveal},
+	)
+	sessID := uuid.New()
+	tokID := uuid.New()
+	orig.SessionID = &sessID
+	orig.TokenID = &tokID
+	orig.Scopes = []string{"prod"}
+	orig.MFAVerifiedAt = time.Unix(1000, 0)
+	orig.MustChangePassword = true
+
+	clone := orig.Clone()
+	if clone == orig {
+		t.Fatal("Clone returned the same pointer")
+	}
+	if clone.SessionID == orig.SessionID || *clone.SessionID != *orig.SessionID {
+		t.Fatal("SessionID pointer was not deep-copied")
+	}
+	if clone.TokenID == orig.TokenID || *clone.TokenID != *orig.TokenID {
+		t.Fatal("TokenID pointer was not deep-copied")
+	}
+
+	// Mutate clone across every mutable field/slice/map and confirm orig is unchanged.
+	otherSess := uuid.New()
+	otherTok := uuid.New()
+	*clone.SessionID = otherSess
+	*clone.TokenID = otherTok
+	clone.MFAVerifiedAt = time.Unix(2000, 0)
+	clone.MustChangePassword = false
+	clone.Scopes[0] = "staging"
+	clone.Restrict([]Permission{PermKeyRead})
+
+	if *orig.SessionID != sessID {
+		t.Errorf("orig SessionID mutated to %v", *orig.SessionID)
+	}
+	if *orig.TokenID != tokID {
+		t.Errorf("orig TokenID mutated to %v", *orig.TokenID)
+	}
+	if !orig.MFAVerifiedAt.Equal(time.Unix(1000, 0)) {
+		t.Errorf("orig MFAVerifiedAt mutated to %v", orig.MFAVerifiedAt)
+	}
+	if !orig.MustChangePassword {
+		t.Error("orig MustChangePassword mutated to false")
+	}
+	if orig.Scopes[0] != "prod" {
+		t.Errorf("orig Scopes mutated to %v", orig.Scopes)
+	}
+	if !orig.Can(PermKeyWrite) || !orig.Can(PermTargetRead) || orig.Can(PermKeyReveal) {
+		t.Error("orig permissions mutated after clone.Restrict")
+	}
+	if (*Subject)(nil).Clone() != nil {
+		t.Error("nil Clone should return nil")
+	}
+}

@@ -348,6 +348,60 @@ func TestSetPasswordRevokesSessionsAndListRevokeSessions(t *testing.T) {
 	_ = sess2ID
 }
 
+func TestLoadSubjectCacheInvalidatedOnRoleAndPasswordUpdate(t *testing.T) {
+	h := newUserHarness(t)
+	ctx := t.Context()
+
+	user, err := h.svc.Create(ctx, h.admin, CreateUserRequest{
+		Username:     "cached-user",
+		Password:     "cached-user-initial-pw",
+		Roles:        []string{authz.RoleViewer},
+		MustChangePW: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime the cache via LoadSubject.
+	first, err := h.users.LoadSubject(ctx, store.DefaultTenantID, user.ID)
+	if err != nil {
+		t.Fatalf("first LoadSubject: %v", err)
+	}
+	if first.Can(authz.PermKeyWrite) {
+		t.Fatal("viewer should not hold key.write initially")
+	}
+	if !first.MustChangePassword {
+		t.Fatal("expected MustChangePassword=true initially")
+	}
+
+	// Granting engineer role via UserService must invalidate the cache immediately.
+	if _, err := h.svc.Update(ctx, h.admin, user.ID, UpdateUserRequest{
+		Roles: &[]string{authz.RoleEngineer},
+	}); err != nil {
+		t.Fatalf("Update roles: %v", err)
+	}
+
+	afterRole, err := h.users.LoadSubject(ctx, store.DefaultTenantID, user.ID)
+	if err != nil {
+		t.Fatalf("LoadSubject after role update: %v", err)
+	}
+	if !afterRole.Can(authz.PermKeyWrite) {
+		t.Fatal("cached subject was not invalidated after role update")
+	}
+
+	// Self-service password change clears must_change_pw and invalidates cache.
+	if err := h.svc.SetPassword(ctx, afterRole, user.ID, "cached-user-initial-pw", "cached-user-updated-pw", false); err != nil {
+		t.Fatalf("SetPassword: %v", err)
+	}
+	afterPW, err := h.users.LoadSubject(ctx, store.DefaultTenantID, user.ID)
+	if err != nil {
+		t.Fatalf("LoadSubject after SetPassword: %v", err)
+	}
+	if afterPW.MustChangePassword {
+		t.Fatal("cached subject still had MustChangePassword=true after SetPassword")
+	}
+}
+
 // ------------------------------------------------------------- harness ---
 
 type userHarness struct {

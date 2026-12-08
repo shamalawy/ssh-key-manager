@@ -73,7 +73,7 @@ import type { Backup, BackupVerification } from '../../core/models';
         }
 
         <div class="actions">
-          <button type="button" (click)="create()" [disabled]="!canCreate() || busy() || needsStepUp()">
+          <button class="primary" type="button" (click)="create()" [disabled]="!canCreate() || busy() || needsStepUp()">
             @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Working…' : 'Create archive' }}
           </button>
         </div>
@@ -90,37 +90,39 @@ import type { Backup, BackupVerification } from '../../core/models';
       <div class="card-header"><h2>Archives</h2></div>
 
       @if (backups().length) {
-        <table>
-          <thead>
-            <tr><th>State</th><th>Name</th><th>Keys</th><th>Size</th><th>Created</th><th></th></tr>
-          </thead>
-          <tbody>
-            @for (b of backups(); track b.id) {
-              <tr>
-                <td><span class="state" [class]="b.state">{{ b.state }}</span></td>
-                <td>
-                  {{ b.name }}
-                  <div class="path">{{ b.location }}</div>
-                  @if (b.error) { <div class="small" style="color: var(--danger);">{{ b.error }}</div> }
-                </td>
-                <td class="small">{{ b.key_count }}</td>
-                <td class="small faint">{{ size(b.size_bytes) }}</td>
-                <td class="small faint">{{ b.created_at | date: 'short' }}</td>
-                <td style="text-align: right; white-space: nowrap;">
-                  <button class="ghost sm" type="button" (click)="verify(b)" [disabled]="busyId() !== null">
-                    @if (busyId() === b.id) { <span class="spinner"></span> } Verify
-                  </button>
-                  <button class="ghost sm" type="button" (click)="restore(b)" [disabled]="busyId() !== null">
-                    @if (busyId() === b.id) { <span class="spinner"></span> } Restore
-                  </button>
-                  <button class="ghost sm" type="button" (click)="remove(b)" [disabled]="busyId() !== null">
-                    @if (busyId() === b.id) { <span class="spinner"></span> } Delete
-                  </button>
-                </td>
-              </tr>
-            }
-          </tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>State</th><th>Name</th><th>Keys</th><th>Size</th><th>Created</th><th></th></tr>
+            </thead>
+            <tbody>
+              @for (b of backups(); track b.id) {
+                <tr>
+                  <td><span class="state" [class]="b.state">{{ b.state }}</span></td>
+                  <td>
+                    {{ b.name }}
+                    <div class="path">{{ b.location }}</div>
+                    @if (b.error) { <div class="small" style="color: var(--danger);">{{ b.error }}</div> }
+                  </td>
+                  <td class="small">{{ b.key_count }}</td>
+                  <td class="small faint">{{ size(b.size_bytes) }}</td>
+                  <td class="small faint">{{ b.created_at | date: 'short' }}</td>
+                  <td style="text-align: right; white-space: nowrap;">
+                    <button class="ghost sm" type="button" (click)="verify(b)" [disabled]="busyId() !== null">
+                      @if (busyId() === b.id) { <span class="spinner"></span> } Verify
+                    </button>
+                    <button class="ghost sm" type="button" (click)="restore(b)" [disabled]="busyId() !== null">
+                      @if (busyId() === b.id) { <span class="spinner"></span> } Restore
+                    </button>
+                    <button class="ghost sm" type="button" (click)="remove(b)" [disabled]="busyId() !== null">
+                      @if (busyId() === b.id) { <span class="spinner"></span> } Delete
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
       } @else {
         <div class="empty">No archives yet.</div>
       }

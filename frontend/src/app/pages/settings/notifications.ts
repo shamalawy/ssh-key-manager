@@ -33,6 +33,18 @@ function writeToClipboard(
       background: var(--bg-input); border: 1px solid var(--border);
       border-radius: var(--radius); padding: 0.6rem; word-break: break-all;
     }
+    .event-tags { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.3rem; }
+    .tag-toggle {
+      padding: 0.2rem 0.55rem;
+      margin-right: 0;
+      font-size: 0.76rem;
+      font-weight: 500;
+    }
+    .tag-toggle.selected {
+      border-color: var(--accent);
+      background: var(--accent-bg);
+      color: var(--accent);
+    }
   `],
   template: `
     <p class="muted" style="margin-bottom: 1.2rem;">Send events to a URL.</p>
@@ -56,18 +68,18 @@ function writeToClipboard(
 
         <div style="margin: 0.6rem 0;">
           <span class="label small faint">Events (none selected means every event)</span>
-          <div>
+          <div class="event-tags">
             @for (e of eventTypes(); track e) {
-              <span class="tag" style="cursor: pointer;"
-                    [style.border-color]="hookEvents.has(e) ? 'var(--accent)' : ''"
-                    [style.color]="hookEvents.has(e) ? 'var(--accent)' : ''"
-                    (click)="toggleEvent(e)">{{ e }}</span>
+              <button type="button" class="tag tag-toggle"
+                      [class.selected]="hookEvents.has(e)"
+                      [attr.aria-pressed]="hookEvents.has(e)"
+                      (click)="toggleEvent(e)">{{ e }}</button>
             }
           </div>
         </div>
 
         <div class="actions">
-          <button type="button" (click)="createWebhook()" [disabled]="!hookName || !hookUrl || busy()">
+          <button class="primary" type="button" (click)="createWebhook()" [disabled]="!hookName || !hookUrl || busy()">
             @if (busy()) { <span class="spinner"></span> } Add notification
           </button>
         </div>
@@ -85,53 +97,57 @@ function writeToClipboard(
         }
 
         @if (webhooks().length) {
-          <table>
-            <thead><tr><th>Name</th><th>URL</th><th>Events</th><th></th></tr></thead>
-            <tbody>
-              @for (w of webhooks(); track w.id) {
-                <tr>
-                  <td>
-                    {{ w.name }}
-                    @if (!w.enabled) { <span class="small faint"> · disabled</span> }
-                    @if (!w.has_secret) { <span class="small" style="color: var(--warn);"> · unsigned</span> }
-                  </td>
-                  <td class="small faint" style="max-width: 20rem; overflow: hidden; text-overflow: ellipsis;">{{ w.url }}</td>
-                  <td class="small faint">{{ w.events.length ? w.events.length + ' selected' : 'all' }}</td>
-                  <td style="text-align: right; white-space: nowrap;">
-                    <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="toggleWebhook(w)">
-                      {{ w.enabled ? 'Disable' : 'Enable' }}
-                    </button>
-                    <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="deleteWebhook(w)">Delete</button>
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
-
-          @if (deliveries().length) {
-            <h3 class="small" style="margin-top: 1rem;">Recent deliveries</h3>
+          <div class="table-wrap">
             <table>
-              <thead><tr><th>Event</th><th>Endpoint</th><th>Status</th><th>Attempts</th><th></th></tr></thead>
+              <thead><tr><th>Name</th><th>URL</th><th>Events</th><th></th></tr></thead>
               <tbody>
-                @for (d of deliveries(); track d.id) {
+                @for (w of webhooks(); track w.id) {
                   <tr>
-                    <td class="small"><code>{{ d.event }}</code></td>
-                    <td class="small faint">{{ d.webhook_name }}</td>
-                    <td class="small" [style.color]="d.state === 'delivered' ? 'var(--ok)' : d.state === 'dead' ? 'var(--danger)' : ''">
-                      {{ d.state }}@if (d.status_code) { · {{ d.status_code }} }
+                    <td>
+                      {{ w.name }}
+                      @if (!w.enabled) { <span class="small faint"> · disabled</span> }
+                      @if (!w.has_secret) { <span class="small" style="color: var(--warn);"> · unsigned</span> }
                     </td>
-                    <td class="small faint">{{ d.attempts }}</td>
-                    <td style="text-align: right;">
-                      @if (d.state !== 'delivered') {
-                        <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="replay(d)">
-                          @if (busyId() === d.id) { <span class="spinner"></span> } Replay
-                        </button>
-                      }
+                    <td class="small faint" style="max-width: 20rem; overflow: hidden; text-overflow: ellipsis;">{{ w.url }}</td>
+                    <td class="small faint">{{ w.events.length ? w.events.length + ' selected' : 'all' }}</td>
+                    <td style="text-align: right; white-space: nowrap;">
+                      <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="toggleWebhook(w)">
+                        {{ w.enabled ? 'Disable' : 'Enable' }}
+                      </button>
+                      <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="deleteWebhook(w)">Delete</button>
                     </td>
                   </tr>
                 }
               </tbody>
             </table>
+          </div>
+
+          @if (deliveries().length) {
+            <h3 class="small" style="margin-top: 1rem;">Recent deliveries</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Event</th><th>Endpoint</th><th>Status</th><th>Attempts</th><th></th></tr></thead>
+                <tbody>
+                  @for (d of deliveries(); track d.id) {
+                    <tr>
+                      <td class="small"><code>{{ d.event }}</code></td>
+                      <td class="small faint">{{ d.webhook_name }}</td>
+                      <td class="small" [style.color]="d.state === 'delivered' ? 'var(--ok)' : d.state === 'dead' ? 'var(--danger)' : ''">
+                        {{ d.state }}@if (d.status_code) { · {{ d.status_code }} }
+                      </td>
+                      <td class="small faint">{{ d.attempts }}</td>
+                      <td style="text-align: right;">
+                        @if (d.state !== 'delivered') {
+                          <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="replay(d)">
+                            @if (busyId() === d.id) { <span class="spinner"></span> } Replay
+                          </button>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
           }
         } @else {
           <div class="empty">No notifications configured.</div>

@@ -72,6 +72,76 @@ func (d Delivery) ConfigOr(key, def string) string {
 	return def
 }
 
+// ConfigBool reads an optional boolean setting, accepting either a JSON boolean
+// or a case-insensitive "true" string.
+func (d Delivery) ConfigBool(key string) bool {
+	return configBool(d.Config, key)
+}
+
+func configBool(cfg map[string]any, key string) bool {
+	switch v := cfg[key].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	default:
+		return false
+	}
+}
+
+func configString(cfg map[string]any, key string) string {
+	v, _ := cfg[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func requireHTTPS(rawURL, consumerName, targetLabel string, allowInsecure bool) error {
+	if allowInsecure {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "https://") {
+		return nil
+	}
+	return fmt.Errorf("%w: %q sends a private key to %s, so its URL must use https:// (set allow_insecure to override)",
+		ErrConfig, consumerName, targetLabel)
+}
+
+// ValidateDestination checks HTTP consumer destination URLs at configuration
+// time against the outbound network policy and HTTPS-by-default requirement.
+func ValidateDestination(kind string, cfg map[string]any, policy netguard.Policy) error {
+	allowInsecure := configBool(cfg, "allow_insecure")
+	switch kind {
+	case "webhook":
+		rawURL := configString(cfg, "url")
+		if rawURL == "" {
+			return fmt.Errorf("%w: webhook consumer needs a \"url\" setting", ErrConfig)
+		}
+		if err := policy.ValidateURL(rawURL); err != nil {
+			return err
+		}
+		return requireHTTPS(rawURL, kind, "a webhook endpoint", allowInsecure)
+	case "vault_kv":
+		rawURL := configString(cfg, "address")
+		if rawURL == "" {
+			return fmt.Errorf("%w: vault_kv consumer needs an \"address\" setting", ErrConfig)
+		}
+		if err := policy.ValidateURL(rawURL); err != nil {
+			return err
+		}
+		return requireHTTPS(rawURL, kind, "HashiCorp Vault", allowInsecure)
+	case "kubernetes_secret":
+		rawURL := configString(cfg, "api_server")
+		if rawURL == "" {
+			return fmt.Errorf("%w: kubernetes_secret consumer needs an \"api_server\" setting", ErrConfig)
+		}
+		if err := policy.ValidateURL(rawURL); err != nil {
+			return err
+		}
+		return requireHTTPS(rawURL, kind, "the Kubernetes API", allowInsecure)
+	default:
+		return nil
+	}
+}
+
 // Sink writes a private key somewhere.
 type Sink interface {
 	Kind() string
@@ -211,9 +281,8 @@ func (s *WebhookSink) Deliver(ctx context.Context, d Delivery) error {
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(url, "https://") && d.ConfigOr("allow_insecure", "") != "true" {
-		return fmt.Errorf("%w: %q posts a private key, so its URL must be https "+
-			"(set allow_insecure to override)", ErrConfig, d.ConsumerName)
+	if err := requireHTTPS(url, d.ConsumerName, "a webhook endpoint", d.ConfigBool("allow_insecure")); err != nil {
+		return err
 	}
 
 	body, err := json.Marshal(map[string]any{
@@ -269,6 +338,9 @@ func (*VaultKV) Pull() bool { return false }
 func (s *VaultKV) Deliver(ctx context.Context, d Delivery) error {
 	addr, err := d.ConfigString("address")
 	if err != nil {
+		return err
+	}
+	if err := requireHTTPS(addr, d.ConsumerName, "HashiCorp Vault", d.ConfigBool("allow_insecure")); err != nil {
 		return err
 	}
 	path, err := d.ConfigString("path")
@@ -334,6 +406,9 @@ func (*KubernetesSecret) Pull() bool { return false }
 func (s *KubernetesSecret) Deliver(ctx context.Context, d Delivery) error {
 	apiServer, err := d.ConfigString("api_server")
 	if err != nil {
+		return err
+	}
+	if err := requireHTTPS(apiServer, d.ConsumerName, "the Kubernetes API", d.ConfigBool("allow_insecure")); err != nil {
 		return err
 	}
 	namespace, err := d.ConfigString("namespace")

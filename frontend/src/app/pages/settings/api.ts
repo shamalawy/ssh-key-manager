@@ -36,7 +36,12 @@ interface Endpoint {
              margin-bottom: 1.6rem; }
     .ep { border: 1px solid var(--border-soft); border-radius: var(--radius-md);
           padding: 0.9rem 1.1rem; margin-bottom: 0.7rem; background: var(--bg-panel); }
-    .sig { display: flex; gap: 0.7rem; align-items: center; cursor: pointer; flex-wrap: wrap; }
+    .sig {
+      display: flex; width: 100%; background: none; border: none; padding: 0;
+      text-align: left; white-space: normal; color: inherit; font-weight: 400;
+      gap: 0.7rem; align-items: center; cursor: pointer; flex-wrap: wrap;
+    }
+    .sig:hover { background: none; border-color: transparent; }
     .m { font-family: var(--mono); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.06em;
          padding: 0.22rem 0.45rem; border-radius: 4px; color: #fff; flex-shrink: 0; }
     .m.GET { background: #4ea1d3; } .m.POST { background: #4caf7d; }
@@ -94,12 +99,12 @@ interface Endpoint {
               <h2 [id]="'tag-' + tag" style="margin-top: 1.6rem;">{{ tag }}</h2>
               @for (e of byTag(tag); track e.method + e.path) {
                 <div class="ep">
-                  <div class="sig" (click)="toggle(e)">
+                  <button type="button" class="sig" [attr.aria-expanded]="open() === e.method + e.path" (click)="toggle(e)">
                     <span class="m" [class]="e.method">{{ e.method }}</span>
                     <span class="p">{{ e.path }}</span>
                     <span class="spacer"></span>
                     <span class="sum">{{ e.op.summary }}</span>
-                  </div>
+                  </button>
 
                   @if (open() === e.method + e.path) {
                     <div class="body">
@@ -107,42 +112,48 @@ interface Endpoint {
 
                       @if (params(e, 'path').length) {
                         <div class="lbl">Path</div>
-                        <table><tbody>
-                          @for (p of params(e, 'path'); track p.name) {
-                            <tr><td class="n">{{ p.name }}</td><td>{{ p.description }}</td></tr>
-                          }
-                        </tbody></table>
+                        <div class="table-wrap">
+                          <table><tbody>
+                            @for (p of params(e, 'path'); track p.name) {
+                              <tr><td class="n">{{ p.name }}</td><td>{{ p.description }}</td></tr>
+                            }
+                          </tbody></table>
+                        </div>
                       }
 
                       @if (params(e, 'query').length) {
                         <div class="lbl">Query</div>
-                        <table>
-                          <thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead>
-                          <tbody>
-                            @for (p of params(e, 'query'); track p.name) {
-                              <tr><td class="n">{{ p.name }}</td>
-                                  <td class="t">{{ p.schema.type }}</td>
-                                  <td>{{ p.description }}</td></tr>
-                            }
-                          </tbody>
-                        </table>
+                        <div class="table-wrap">
+                          <table>
+                            <thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead>
+                            <tbody>
+                              @for (p of params(e, 'query'); track p.name) {
+                                <tr><td class="n">{{ p.name }}</td>
+                                    <td class="t">{{ p.schema.type }}</td>
+                                    <td>{{ p.description }}</td></tr>
+                              }
+                            </tbody>
+                          </table>
+                        </div>
                       }
 
                       @if (bodyFields(e).length) {
                         <div class="lbl">Body</div>
-                        <table>
-                          <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
-                          <tbody>
-                            @for (f of bodyFields(e); track f.name) {
-                              <tr>
-                                <td class="n">{{ f.name }}
-                                    @if (f.required) { <span class="req">required</span> }</td>
-                                <td class="t">{{ f.type }}</td>
-                                <td>{{ f.description }}</td>
-                              </tr>
-                            }
-                          </tbody>
-                        </table>
+                        <div class="table-wrap">
+                          <table>
+                            <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
+                            <tbody>
+                              @for (f of bodyFields(e); track f.name) {
+                                <tr>
+                                  <td class="n">{{ f.name }}
+                                      @if (f.required) { <span class="req">required</span> }</td>
+                                  <td class="t">{{ f.type }}</td>
+                                  <td>{{ f.description }}</td>
+                                </tr>
+                              }
+                            </tbody>
+                          </table>
+                        </div>
                       }
 
                       <div class="lbl">Example</div>

@@ -10,7 +10,9 @@
 
   /* Neutral ramp, darkest to lightest. */
   --bg:          #0d1117;
+  --bg-sunken:   #0b0f14;
   --bg-raised:   #151b23;
+  --bg-panel:    #151b23;
   --bg-overlay:  #1c2430;
   --bg-input:    #0b0f14;
   --border:      #262f3d;
@@ -18,21 +20,27 @@
 
   --text:        #e6edf3;
   --text-muted:  #8b98a8;
+  --text-dim:    #7d8998;
   --text-faint:  #5c6875;
 
   /* Accents. */
   --accent:        #4b9fff;
+  --accent-rgb:    75, 159, 255;
   --accent-dim:    #1e4a7a;
   --accent-bg:     rgba(75, 159, 255, 0.12);
 
   --ok:        #3fb950;
+  --ok-rgb:    63, 185, 80;
   --ok-bg:     rgba(63, 185, 80, 0.14);
   --warn:      #d29922;
+  --warn-rgb:  210, 153, 34;
   --warn-bg:   rgba(210, 153, 34, 0.14);
   --danger:    #f85149;
+  --danger-rgb: 248, 81, 73;
   --danger-bg: rgba(248, 81, 73, 0.14);
 
   --radius:    6px;
+  --radius-md: 6px;
   --radius-lg: 10px;
 
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
@@ -67,7 +75,11 @@ code, pre, .mono { font-family: var(--mono); font-size: 0.86em; }
 
 /* ------------------------------------------------------------- controls --- */
 
-button, .btn {
+button, .btn, a.primary, a.danger, a.ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
   font: inherit;
   font-weight: 500;
   padding: 0.45rem 0.9rem;
@@ -76,23 +88,28 @@ button, .btn {
   background: var(--bg-overlay);
   color: var(--text);
   cursor: pointer;
+  text-decoration: none;
   transition: background 0.12s, border-color 0.12s, opacity 0.12s;
   white-space: nowrap;
 }
-button:hover:not(:disabled), .btn:hover { background: #253040; border-color: #33405280; }
+button:hover:not(:disabled), .btn:hover, a.primary:hover, a.danger:hover, a.ghost:hover {
+  background: #253040;
+  border-color: #33405280;
+  text-decoration: none;
+}
 button:disabled { opacity: 0.45; cursor: not-allowed; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-button.primary  { background: var(--accent); border-color: var(--accent); color: #04121f; font-weight: 600; }
-button.primary:hover:not(:disabled) { background: #6badff; border-color: #6badff; }
-button.danger   { background: var(--danger-bg); border-color: #6e2b28; color: var(--danger); }
-button.danger:hover:not(:disabled) { background: rgba(248, 81, 73, 0.24); }
-button.ghost    { background: transparent; border-color: transparent; color: var(--text-muted); }
-button.ghost:hover:not(:disabled) { background: var(--bg-overlay); color: var(--text); }
-button.sm { padding: 0.25rem 0.6rem; font-size: 0.85em; }
+button.primary, .btn.primary, a.primary { background: var(--accent); border-color: var(--accent); color: #04121f; font-weight: 600; }
+button.primary:hover:not(:disabled), .btn.primary:hover, a.primary:hover { background: #6badff; border-color: #6badff; }
+button.danger, .btn.danger, a.danger   { background: var(--danger-bg); border-color: #6e2b28; color: var(--danger); }
+button.danger:hover:not(:disabled), .btn.danger:hover, a.danger:hover { background: rgba(248, 81, 73, 0.24); }
+button.ghost, .btn.ghost, a.ghost     { background: transparent; border-color: transparent; color: var(--text-muted); }
+button.ghost:hover:not(:disabled), .btn.ghost:hover, a.ghost:hover { background: var(--bg-overlay); color: var(--text); }
+button.sm, .btn.sm, a.sm { padding: 0.25rem 0.6rem; font-size: 0.85em; }
 
 input, select, textarea {
   font: inherit;
@@ -131,6 +148,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; margin: 0; flex: none
 }
 .choice input { margin-top: 0.2rem; }
 .choice.chosen { border-color: var(--accent); background: var(--accent-bg); }
+.choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .choice strong { display: block; font-weight: 600; }
 .choice .blurb { font-size: 0.82rem; color: var(--text-muted); margin-top: 0.15rem; }
 
@@ -151,15 +169,32 @@ input[type="radio"], input[type="checkbox"] { width: auto; margin: 0; flex: none
 
 .row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
+.actions { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin: 0.9rem 0; }
 .grid { display: grid; gap: 1rem; }
 .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 .spacer { flex: 1; }
 
+.intro { color: var(--text-muted); margin: 0 0 1.2rem; font-size: 0.92rem; }
 .muted { color: var(--text-muted); }
 .faint { color: var(--text-faint); }
+.warn-text { color: var(--warn); }
+.danger-text { color: var(--danger); }
 .small { font-size: 0.85rem; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dot {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--text-faint);
+  vertical-align: middle;
+}
+.dot.on, .dot.ok { background: var(--ok); }
+.dot.pending     { background: var(--warn); }
+.dot.bad         { background: var(--danger); }
+.dot.unknown     { background: var(--text-faint); }
 
 /* ---------------------------------------------------------------- tables --- */
 
@@ -282,7 +317,20 @@ tbody tr:last-child td { border-bottom: none; }
   padding: 1.4rem 1.5rem;
 }
 .modal.wide { max-width: 860px; }
-.modal h2 { margin-bottom: 1rem; }
+.modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.modal-header h2 { margin: 0; }
+.modal-close {
+  margin-left: auto;
+  flex: none;
+  line-height: 1;
+  padding: 0.25rem 0.45rem;
+}
 
 /* --------------------------------------------------------------- spinner --- */
 

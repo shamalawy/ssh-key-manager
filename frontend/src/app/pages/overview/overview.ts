@@ -168,7 +168,7 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
       </div>
 
       @if (s.scheduler_leader === false) {
-        <div class="notice">
+        <div class="notice info">
           Scheduled work is running on another instance. This one serves requests
           and processes jobs, but does not fire rotation policies.
         </div>

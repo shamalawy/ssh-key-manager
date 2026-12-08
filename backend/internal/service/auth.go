@@ -236,6 +236,12 @@ func (s *AuthService) Login(ctx context.Context, tenantID uuid.UUID, req LoginRe
 	}, nil
 }
 
+func (s *AuthService) invalidateSubject(userID uuid.UUID) {
+	if inv, ok := s.users.(interface{ InvalidateSubject(uuid.UUID) }); ok {
+		inv.InvalidateSubject(userID)
+	}
+}
+
 // createSession issues an opaque bearer token.
 //
 // Only the token's hash is stored, so a database leak does not yield usable
@@ -268,6 +274,7 @@ func (s *AuthService) createSession(ctx context.Context, user *store.User, mfaVe
 		return "", time.Time{}, fmt.Errorf("service: storing session: %w", err)
 	}
 
+	s.invalidateSubject(user.ID)
 	return token, expiresAt, nil
 }
 
@@ -343,6 +350,7 @@ func (s *AuthService) VerifyStepUp(ctx context.Context, subject *authz.Subject, 
 		return fmt.Errorf("service: recording step-up: %w", err)
 	}
 
+	s.invalidateSubject(subject.UserID)
 	s.logEvent(ctx, subject, audit.ActionMFAVerify, audit.OutcomeSuccess, nil)
 	return nil
 }
@@ -354,6 +362,7 @@ func (s *AuthService) Logout(ctx context.Context, subject *authz.Subject, token 
 		return fmt.Errorf("service: revoking session: %w", err)
 	}
 	if subject != nil {
+		s.invalidateSubject(subject.UserID)
 		s.logEvent(ctx, subject, audit.ActionLogout, audit.OutcomeSuccess, nil)
 	}
 	return nil
@@ -414,6 +423,7 @@ func (s *AuthService) RevokeSession(ctx context.Context, subject *authz.Subject,
 		return fmt.Errorf("%w: session %s", store.ErrNotFound, sessionID)
 	}
 
+	s.invalidateSubject(subject.UserID)
 	s.logEvent(ctx, subject, audit.ActionLogout, audit.OutcomeSuccess,
 		map[string]any{"event": "session_revoked", "session_id": sessionID.String()})
 	return nil
@@ -448,6 +458,7 @@ func (s *AuthService) RevokeUserSessions(ctx context.Context, userID uuid.UUID, 
 	if err != nil {
 		return 0, fmt.Errorf("service: revoking user sessions: %w", err)
 	}
+	s.invalidateSubject(userID)
 	return tag.RowsAffected(), nil
 }
 

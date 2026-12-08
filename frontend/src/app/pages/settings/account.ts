@@ -1,4 +1,14 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  OnInit,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { Api } from '../../core/api';
@@ -36,6 +46,26 @@ import type { TotpEnrolment } from '../../core/models';
     }
     .qr img { display: block; image-rendering: pixelated; }
     .rule { border: none; border-top: 1px solid var(--border-soft); margin: 1.3rem 0 1rem; }
+    .perm-groups { display: grid; gap: 0.5rem; margin-top: 0.6rem; }
+    .perm-group {
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius);
+      background: var(--bg-input);
+      padding: 0.5rem 0.75rem;
+    }
+    .perm-group summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      cursor: pointer;
+      font-weight: 500;
+      list-style: none;
+    }
+    .perm-group summary::-webkit-details-marker { display: none; }
+    .perm-name { text-transform: capitalize; }
+    .perm-list { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.6rem; }
+    .perm-list .tag { margin-right: 0; }
   `],
   template: `
     <p class="muted" style="margin-bottom: 1.2rem;">Your own sign-in: second factor and password.</p>
@@ -57,7 +87,8 @@ import type { TotpEnrolment } from '../../core/models';
 
         <label style="max-width: 220px;">
           <span class="label">Current code</span>
-          <input inputmode="numeric" maxlength="6" placeholder="000000" [(ngModel)]="stepUpCode" />
+          <input #stepUpCodeInput inputmode="numeric" maxlength="6" placeholder="000000"
+                 autocomplete="one-time-code" [(ngModel)]="stepUpCode" (keydown.enter)="stepUp()" />
         </label>
         <button class="primary" type="button" [disabled]="busy() || stepUpCode.length !== 6" (click)="stepUp()">
           @if (busy()) { <span class="spinner"></span> } Verify
@@ -88,7 +119,7 @@ import type { TotpEnrolment } from '../../core/models';
         <label style="max-width: 220px;">
           <span class="label">Current code</span>
           <input inputmode="numeric" maxlength="6" placeholder="000000"
-                 [(ngModel)]="manageCode" name="manage-code" />
+                 autocomplete="one-time-code" [(ngModel)]="manageCode" name="manage-code" />
         </label>
         <div class="row">
           <button type="button" [disabled]="busy() || manageCode.length !== 6"
@@ -142,7 +173,8 @@ import type { TotpEnrolment } from '../../core/models';
 
         <label style="max-width: 220px;">
           <span class="label">Confirm with a generated code</span>
-          <input inputmode="numeric" maxlength="6" placeholder="000000" [(ngModel)]="confirmCode" />
+          <input #confirmCodeInput inputmode="numeric" maxlength="6" placeholder="000000"
+                 autocomplete="one-time-code" [(ngModel)]="confirmCode" (keydown.enter)="confirm()" />
         </label>
         <button class="primary" type="button" [disabled]="busy() || confirmCode.length !== 6" (click)="confirm()">
           @if (busy()) { <span class="spinner"></span> } Confirm enrolment
@@ -203,7 +235,24 @@ import type { TotpEnrolment } from '../../core/models';
           <p><strong>Roles:</strong> {{ identity.roles.join(', ') }}</p>
         }
         @if (identity.permissions && identity.permissions.length > 0) {
-          <p><strong>Permissions:</strong> {{ identity.permissions.join(', ') }}</p>
+          <div style="margin-top: 0.8rem;">
+            <strong>Permissions</strong>
+            <div class="perm-groups">
+              @for (g of permissionGroups(); track g.name) {
+                <details class="perm-group">
+                  <summary>
+                    <span class="perm-name">{{ g.name }}</span>
+                    <span class="badge neutral">{{ g.items.length }}</span>
+                  </summary>
+                  <div class="perm-list">
+                    @for (p of g.items; track p) {
+                      <code class="tag">{{ p }}</code>
+                    }
+                  </div>
+                </details>
+              }
+            </div>
+          </div>
         }
       } @else {
         <p class="muted">Could not load access information.</p>
@@ -227,6 +276,38 @@ export class AccountSettings implements OnInit {
   protected manageCode = '';
   protected passwords = { current: '', next: '', confirm: '' };
 
+  private readonly confirmCodeInput = viewChild<ElementRef<HTMLInputElement>>('confirmCodeInput');
+  private readonly stepUpCodeInput = viewChild<ElementRef<HTMLInputElement>>('stepUpCodeInput');
+
+  protected readonly permissionGroups = computed(() => {
+    const perms = this.auth.identity()?.permissions ?? [];
+    const grouped = new Map<string, string[]>();
+    for (const p of perms) {
+      const dot = p.indexOf('.');
+      const group = dot >= 0 ? p.slice(0, dot) : 'other';
+      const list = grouped.get(group);
+      if (list) list.push(p);
+      else grouped.set(group, [p]);
+    }
+    return [...grouped.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, items]) => ({ name, items: [...items].sort() }));
+  });
+
+  constructor() {
+    effect(() => {
+      const confirmEl = this.confirmCodeInput()?.nativeElement;
+      if (confirmEl) {
+        setTimeout(() => confirmEl.focus());
+        return;
+      }
+      const stepUpEl = this.stepUpCodeInput()?.nativeElement;
+      if (stepUpEl && !this.auth.mfaVerified() && typeof document !== 'undefined' && document.activeElement === document.body) {
+        setTimeout(() => stepUpEl.focus());
+      }
+    });
+  }
+
   ngOnInit(): void {
     // No initialization needed - MFA status loaded by Auth service
   }
@@ -246,6 +327,7 @@ export class AccountSettings implements OnInit {
   }
 
   protected confirm(): void {
+    if (this.busy() || this.confirmCode.length !== 6) return;
     this.busy.set(true);
     this.api.confirmTotp(this.confirmCode).subscribe({
       next: () => {
@@ -263,6 +345,7 @@ export class AccountSettings implements OnInit {
   }
 
   protected stepUp(): void {
+    if (this.busy() || this.stepUpCode.length !== 6) return;
     this.busy.set(true);
     this.api.stepUp(this.stepUpCode).subscribe({
       next: (r) => {

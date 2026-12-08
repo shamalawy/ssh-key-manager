@@ -22,8 +22,6 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
   imports: [DatePipe, FormsModule, Modal, Alerts],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
-    .tabs { display: flex; gap: 0.4rem; margin-bottom: 1.2rem; }
-    .tabs button.on { border-color: var(--accent); color: var(--accent); }
     .roles { display: flex; gap: 0.3rem; flex-wrap: wrap; }
     .mono-sm { font-family: var(--mono); font-size: 0.78rem; }
     .secret { font-family: var(--mono); font-size: 0.82rem; word-break: break-all;
@@ -57,15 +55,15 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
 
     <div class="tabs">
       @if (auth.can('user.read')) {
-        <button class="ghost sm" type="button" [class.on]="tab() === 'users'"
+        <button type="button" [class.on]="tab() === 'users'"
                 (click)="tab.set('users')">Users</button>
       }
       @if (auth.can('role.read')) {
-        <button class="ghost sm" type="button" [class.on]="tab() === 'roles'"
+        <button type="button" [class.on]="tab() === 'roles'"
                 (click)="tab.set('roles')">Roles</button>
       }
       @if (auth.can('api_token.read')) {
-        <button class="ghost sm" type="button" [class.on]="tab() === 'tokens'"
+        <button type="button" [class.on]="tab() === 'tokens'"
                 (click)="tab.set('tokens')">API tokens</button>
       }
     </div>

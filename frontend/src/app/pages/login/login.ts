@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, effect, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 
@@ -55,7 +55,7 @@ import type { ApiError } from '../../core/api';
           @if (needsTotp()) {
             <label>
               <span class="label">Authentication code</span>
-              <input name="totp" autocomplete="one-time-code"
+              <input #totpInput name="totp" autocomplete="one-time-code"
                      maxlength="32" placeholder="000000 or xxxxx-xxxxx"
                      [(ngModel)]="totpCode" [disabled]="busy()" />
               <div class="help" style="margin-top: 0.4rem; font-size: 0.8rem; color: var(--text-muted);">
@@ -84,8 +84,20 @@ export class Login {
   protected readonly error = signal<string | null>(null);
   protected readonly needsTotp = signal(false);
 
+  private readonly totpInput = viewChild<ElementRef<HTMLInputElement>>('totpInput');
+
+  constructor() {
+    effect(() => {
+      const el = this.totpInput()?.nativeElement;
+      if (this.needsTotp() && el) {
+        setTimeout(() => el.focus());
+      }
+    });
+  }
+
   protected submit(): void {
-    if (this.busy()) return;
+    if (this.busy() || !this.username || !this.password) return;
+    if (this.needsTotp() && this.totpCode.trim().length < 6) return;
 
     this.busy.set(true);
     this.error.set(null);
@@ -107,6 +119,11 @@ export class Login {
             this.error.set(null);
           } else {
             this.error.set(err.message);
+            setTimeout(() => {
+              const el = this.totpInput()?.nativeElement;
+              el?.focus();
+              el?.select();
+            });
           }
           return;
         }

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/shamalawy/ssh-key-manager/backend/internal/authz"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/consumers"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/events"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
@@ -374,6 +375,12 @@ func (s *Server) handleListConsumers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateConsumer(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermKeyReveal); err != nil {
+		writeError(w, err)
+		return
+	}
+
 	var req struct {
 		Name    string         `json:"name"`
 		Kind    string         `json:"kind"`
@@ -391,8 +398,16 @@ func (s *Server) handleCreateConsumer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badRequest("key_id must be a UUID"))
 		return
 	}
+	if err := consumers.ValidateDestination(req.Kind, req.Config, s.OutboundPolicy); err != nil {
+		if errors.Is(err, netguard.ErrBlocked) || errors.Is(err, consumers.ErrConfig) {
+			writeError(w, err)
+		} else {
+			writeError(w, badRequest("%v", err))
+		}
+		return
+	}
 
-	created, err := s.Consumers.Create(r.Context(), subjectFrom(r.Context()), &store.Consumer{
+	created, err := s.Consumers.Create(r.Context(), subject, &store.Consumer{
 		Name: req.Name, Kind: req.Kind, KeyID: keyID,
 		Config: req.Config, Enabled: req.Enabled,
 	})

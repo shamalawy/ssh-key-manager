@@ -150,9 +150,9 @@ import type { Assignment, ManagedKey } from '../../core/models';
           <span class="hint">Leave empty for no expiry.</span>
         </label>
 
-        <label>
+        <label class="checkbox">
           <input type="checkbox" [(ngModel)]="draft.breakGlass" />
-          <span class="label">Break-glass key (emergency access; gated and alerted on separately)</span>
+          <span>Break-glass key (emergency access; gated and alerted on separately)</span>
         </label>
 
         <div class="row end">

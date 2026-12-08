@@ -40,13 +40,6 @@ interface TableRow {
   styles: [`
     .picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
     .matrix td.state { text-align: center; }
-    .dot {
-      display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 50%;
-    }
-    .dot.ok { background: var(--ok); }
-    .dot.pending { background: var(--warn); }
-    .dot.bad { background: var(--danger); }
-    .dot.unknown { background: var(--text-faint); }
     .verified { color: var(--ok); }
     .legend { display: flex; gap: 1rem; font-size: 0.8rem; color: var(--text-muted); }
     .legend span { display: flex; align-items: center; gap: 0.35rem; }
@@ -65,10 +58,6 @@ interface TableRow {
     .result-block { border: 1px solid var(--border); border-radius: 0.4rem; padding: 0.8rem; }
     .result-block.error { border-color: var(--danger); background: rgba(var(--danger-rgb), 0.05); }
     .result-block.ok { border-color: var(--ok); background: rgba(var(--ok-rgb), 0.05); }
-    .tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin: 1rem 0 0; }
-    .tabs button, .tabs a { flex: none; padding: 0.8rem 1rem; border: none; background: none; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; font-size: 0.95rem; }
-    .tabs button:hover, .tabs a:hover { opacity: 0.7; }
-    .tabs button.on, .tabs a.active { border-bottom-color: var(--accent); color: var(--accent); font-weight: 600; }
     .tab-content { padding: 1rem 0; }
   `],
   template: `
@@ -450,7 +439,7 @@ interface TableRow {
                               [class.danger]="a.actual_state === 'error'"
                               [class.neutral]="a.actual_state === 'unknown'">{{ a.actual_state }}</span>
                         @if (a.last_error) {
-                          <div class="small danger-text faint truncate" style="max-width: 240px;"
+                          <div class="small danger-text truncate" style="max-width: 240px;"
                                [title]="a.last_error">{{ a.last_error }}</div>
                         }
                       </td>

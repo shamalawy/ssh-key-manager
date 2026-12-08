@@ -187,3 +187,39 @@ func (s *Subject) Restrict(allowed []Permission) {
 	}
 	s.granted = narrowed
 }
+
+// Clone returns an independent copy of s so callers (such as session and API
+// token authenticators) can set per-request fields or Restrict permissions
+// without mutating a shared cached instance.
+func (s *Subject) Clone() *Subject {
+	if s == nil {
+		return nil
+	}
+	cp := &Subject{
+		UserID:             s.UserID,
+		TenantID:           s.TenantID,
+		Username:           s.Username,
+		MFAVerifiedAt:      s.MFAVerifiedAt,
+		MustChangePassword: s.MustChangePassword,
+		granted:            make(map[Permission]bool, len(s.granted)),
+		denied:             make(map[Permission]bool, len(s.denied)),
+	}
+	if s.TokenID != nil {
+		id := *s.TokenID
+		cp.TokenID = &id
+	}
+	if s.SessionID != nil {
+		id := *s.SessionID
+		cp.SessionID = &id
+	}
+	if s.Scopes != nil {
+		cp.Scopes = append([]string(nil), s.Scopes...)
+	}
+	for k, v := range s.granted {
+		cp.granted[k] = v
+	}
+	for k, v := range s.denied {
+		cp.denied[k] = v
+	}
+	return cp
+}

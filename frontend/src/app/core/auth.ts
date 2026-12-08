@@ -40,7 +40,7 @@ export class Auth {
 
   /** can reports whether the signed-in user holds a permission. */
   can(permission: string): boolean {
-    return this.identity()?.permissions.includes(permission) ?? false;
+    return this.identity()?.permissions?.includes(permission) ?? false;
   }
 
   login(username: string, password: string, totpCode?: string): Observable<LoginResponse> {
@@ -49,8 +49,8 @@ export class Auth {
         clearLegacyToken();
         this.identity.set({
           user: res.user,
-          roles: res.roles,
-          permissions: res.permissions,
+          roles: res.roles ?? [],
+          permissions: res.permissions ?? [],
           scopes: res.scopes ?? [],
           mfa_verified: res.mfa_verified,
           is_admin: res.is_admin,
@@ -140,7 +140,12 @@ export class Auth {
 
 /** normalise smooths over shape differences from /auth/me. */
 function normalise(identity: Identity): Identity {
-  return { ...identity, scopes: identity.scopes ?? [] };
+  return {
+    ...identity,
+    roles: identity.roles ?? [],
+    permissions: identity.permissions ?? [],
+    scopes: identity.scopes ?? [],
+  };
 }
 
 /** authGuard keeps unauthenticated visitors on the sign-in page. */

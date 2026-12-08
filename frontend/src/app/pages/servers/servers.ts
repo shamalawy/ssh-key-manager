@@ -1,5 +1,7 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+
+import { Auth } from '../../core/auth';
 
 /**
  * ServersPage frames everything about the fleet: the machines themselves,
@@ -13,11 +15,25 @@ import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
   template: `
     <h1>Servers</h1>
     <nav class="tabs" aria-label="Servers sections">
-      <a routerLink="/servers" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Servers</a>
-      <a routerLink="/servers/connections" routerLinkActive="active">Connections</a>
-      <a routerLink="/servers/health" routerLinkActive="active">Fleet health</a>
+      @for (tab of tabs; track tab.path) {
+        @if (canShow(tab)) {
+          <a [routerLink]="tab.path" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: !!tab.exact }">{{ tab.label }}</a>
+        }
+      }
     </nav>
     <router-outlet />
   `,
 })
-export class ServersPage {}
+export class ServersPage {
+  protected readonly auth = inject(Auth);
+
+  protected readonly tabs: { path: string; label: string; exact?: boolean; permissions: string[] }[] = [
+    { path: '/servers', label: 'Servers', exact: true, permissions: ['target.read'] },
+    { path: '/servers/connections', label: 'Connections', permissions: ['credential.read'] },
+    { path: '/servers/health', label: 'Fleet health', permissions: ['target.read'] },
+  ];
+
+  protected canShow(tab: { permissions: string[] }): boolean {
+    return tab.permissions.some((p) => this.auth.can(p));
+  }
+}

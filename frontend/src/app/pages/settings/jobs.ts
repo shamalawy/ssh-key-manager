@@ -47,32 +47,34 @@ import type { Job, JobLog } from '../../core/models';
 
     <div class="card" style="margin-bottom: 1.4rem;">
       @if (jobs().length) {
-        <table>
-          <thead>
-            <tr><th>State</th><th>Type</th><th>Attempts</th><th>Started</th><th>Detail</th><th></th></tr>
-          </thead>
-          <tbody>
-            @for (j of jobs(); track j.id) {
-              <tr (click)="open(j)" style="cursor: pointer;"
-                  [style.background]="selected()?.id === j.id ? 'var(--bg-sunken)' : ''">
-                <td><span class="state" [class]="stateClass(j.state)">{{ j.state }}</span></td>
-                <td><code class="small">{{ j.type }}</code></td>
-                <td class="small">{{ j.attempts }}/{{ j.max_attempts }}</td>
-                <td class="small faint">{{ j.started_at ? (j.started_at | date: 'short') : '—' }}</td>
-                <td class="small faint" style="max-width: 28rem; overflow: hidden; text-overflow: ellipsis;">
-                  {{ j.last_error || '' }}
-                </td>
-                <td style="text-align: right;">
-                  @if (j.state === 'queued' || j.state === 'running') {
-                    <button class="ghost sm" type="button" (click)="cancel(j, $event)" [disabled]="busyId() !== null">
-                      @if (busyId() === j.id) { <span class="spinner"></span> } Cancel
-                    </button>
-                  }
-                </td>
-              </tr>
-            }
-          </tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>State</th><th>Type</th><th>Attempts</th><th>Started</th><th>Detail</th><th></th></tr>
+            </thead>
+            <tbody>
+              @for (j of jobs(); track j.id) {
+                <tr (click)="open(j)" style="cursor: pointer;"
+                    [style.background]="selected()?.id === j.id ? 'var(--bg-sunken)' : ''">
+                  <td><span class="state" [class]="stateClass(j.state)">{{ j.state }}</span></td>
+                  <td><code class="small">{{ j.type }}</code></td>
+                  <td class="small">{{ j.attempts }}/{{ j.max_attempts }}</td>
+                  <td class="small faint">{{ j.started_at ? (j.started_at | date: 'short') : '—' }}</td>
+                  <td class="small faint" style="max-width: 28rem; overflow: hidden; text-overflow: ellipsis;">
+                    {{ j.last_error || '' }}
+                  </td>
+                  <td style="text-align: right;">
+                    @if (j.state === 'queued' || j.state === 'running') {
+                      <button class="ghost sm" type="button" (click)="cancel(j, $event)" [disabled]="busyId() !== null">
+                        @if (busyId() === j.id) { <span class="spinner"></span> } Cancel
+                      </button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
       } @else {
         <div class="empty">No jobs match this filter.</div>
       }

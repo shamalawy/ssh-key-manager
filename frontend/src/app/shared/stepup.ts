@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, effect, inject, input, output, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
@@ -37,8 +37,8 @@ import { Auth } from '../core/auth';
       <div class="notice info">{{ message() }}</div>
       @if (error(); as e) { <div class="notice error">{{ e }}</div> }
       <div class="row">
-        <input inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code"
-               [(ngModel)]="code" name="stepup-code" style="max-width: 8rem;"
+        <input #codeInput inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code"
+               autofocus [(ngModel)]="code" name="stepup-code" style="max-width: 8rem;"
                (keydown.enter)="verify()" [disabled]="busy()" />
         <button class="primary" type="button" [disabled]="busy() || code.length !== 6" (click)="verify()">
           @if (busy()) { <span class="spinner"></span> } Verify and continue
@@ -59,6 +59,17 @@ export class StepUp {
   protected code = '';
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
+
+  private readonly codeInput = viewChild<ElementRef<HTMLInputElement>>('codeInput');
+
+  constructor() {
+    effect(() => {
+      const el = this.codeInput()?.nativeElement;
+      if (el) {
+        setTimeout(() => el.focus());
+      }
+    });
+  }
 
   protected verify(): void {
     if (this.code.length !== 6 || this.busy()) return;

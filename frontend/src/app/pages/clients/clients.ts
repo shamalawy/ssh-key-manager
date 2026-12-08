@@ -16,13 +16,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
   styles: [`
     .toolbar { display: flex; gap: 1rem; margin-bottom: 1.2rem; align-items: center; }
     .toolbar input { flex: 1; max-width: 300px; }
-    .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
-    .choice { cursor: pointer; border: 2px solid var(--border); border-radius: 0.4rem; padding: 1rem; text-align: center; transition: all 0.15s; }
-    .choice input { display: none; }
-    .choice.chosen { border-color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
-    .choice span { display: block; }
-    .choice strong { display: block; margin-bottom: 0.4rem; }
-    .choice .blurb { font-size: 0.85rem; color: var(--text-muted); }
+    .choices { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.65rem; }
     .modal-step { margin-bottom: 1.2rem; }
     .modal-step h3 { margin: 0 0 0.6rem; font-size: 0.9rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
   `],
@@ -92,7 +86,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                 <td>
                   @if (c.last_error) {
                     <span class="badge danger" [title]="c.last_error">error</span>
-                    <div class="small danger-text faint truncate" style="max-width: 240px; margin-top: 0.2rem;" [title]="c.last_error">
+                    <div class="small danger-text truncate" style="max-width: 240px; margin-top: 0.2rem;" [title]="c.last_error">
                       {{ c.last_error }}
                     </div>
                   } @else {
@@ -125,8 +119,8 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
 
     <!-- Add client modal -->
     @if (showAddModal()) {
-    <skm-modal title="Add client" (close)="showAddModal.set(false); consumerDraft.set({name: '', kind: 'ssh_file', keyId: '', config: '', targetId: '', username: '', path: '', writePublic: true, useSudo: false}); consumerPrincipals.set([])">
-      <div style="padding: 1.2rem;">
+    <skm-modal title="Add client" [wide]="true" (close)="showAddModal.set(false); consumerDraft.set({name: '', kind: 'ssh_file', keyId: '', config: '', targetId: '', username: '', path: '', writePublic: true, useSudo: false}); consumerPrincipals.set([])">
+      <div>
         <!-- Step 1: Basic info -->
         <div class="modal-step">
           <h3>Basic info</h3>
@@ -239,7 +233,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
     <!-- Change key modal -->
     @if (showChangeKeyModal()) {
     <skm-modal title="Change key" (close)="showChangeKeyModal.set(false); changeKeyDraftKeyId.set(''); changeKeyForConsumerId.set('')">
-      <div style="padding: 1.2rem;">
+      <div>
         <p class="small muted" style="margin-bottom: 0.8rem;">
           Select a new key. It will be delivered to the client immediately.
         </p>

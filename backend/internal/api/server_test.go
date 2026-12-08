@@ -267,3 +267,81 @@ func TestAllowedBeforePasswordChange(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleCreateConsumerValidatesDestination(t *testing.T) {
+	s := &Server{}
+	keyID := uuid.New()
+
+	// Unprivileged user without key.reveal is rejected before URL validation.
+	noReveal := authz.NewSubject(uuid.New(), uuid.New(), "writer", []authz.Permission{authz.PermKeyWrite}, nil, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/consumers", strings.NewReader(`{
+		"name":"hook","kind":"webhook","key_id":"`+keyID.String()+`",
+		"config":{"url":"https://127.0.0.1/hook"}
+	}`))
+	req = req.WithContext(context.WithValue(req.Context(), subjectKey, noReveal))
+	rec := httptest.NewRecorder()
+	s.handleCreateConsumer(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing key.reveal returned %d, want 403", rec.Code)
+	}
+
+	// Privileged user hits save-time URL validation.
+	revealer := authz.NewSubject(uuid.New(), uuid.New(), "admin", []authz.Permission{authz.PermKeyReveal}, nil, nil)
+	cases := []struct {
+		name     string
+		body     string
+		wantCode int
+		wantSlug string
+	}{
+		{
+			name:     "webhook loopback blocked",
+			body:     `{"name":"h1","kind":"webhook","key_id":"` + keyID.String() + `","config":{"url":"https://127.0.0.1/hook"}}`,
+			wantCode: http.StatusBadRequest,
+			wantSlug: "blocked_address",
+		},
+		{
+			name:     "vault metadata blocked",
+			body:     `{"name":"v1","kind":"vault_kv","key_id":"` + keyID.String() + `","config":{"address":"https://169.254.169.254/v1"}}`,
+			wantCode: http.StatusBadRequest,
+			wantSlug: "blocked_address",
+		},
+		{
+			name:     "k8s private ip blocked",
+			body:     `{"name":"k1","kind":"kubernetes_secret","key_id":"` + keyID.String() + `","config":{"api_server":"https://10.0.0.5:6443"}}`,
+			wantCode: http.StatusBadRequest,
+			wantSlug: "blocked_address",
+		},
+		{
+			name:     "vault http without allow_insecure rejected",
+			body:     `{"name":"v2","kind":"vault_kv","key_id":"` + keyID.String() + `","config":{"address":"http://vault.example.com:8200"}}`,
+			wantCode: http.StatusBadRequest,
+			wantSlug: "invalid_consumer",
+		},
+		{
+			name:     "k8s missing api_server rejected",
+			body:     `{"name":"k2","kind":"kubernetes_secret","key_id":"` + keyID.String() + `","config":{"namespace":"default"}}`,
+			wantCode: http.StatusBadRequest,
+			wantSlug: "invalid_consumer",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/consumers", strings.NewReader(tc.body))
+			r = r.WithContext(context.WithValue(r.Context(), subjectKey, revealer))
+			w := httptest.NewRecorder()
+			s.handleCreateConsumer(w, r)
+
+			if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.wantCode, w.Body.String())
+			}
+			var errBody ErrorBody
+			if err := json.Unmarshal(w.Body.Bytes(), &errBody); err != nil {
+				t.Fatalf("unmarshal error body: %v", err)
+			}
+			if errBody.Code != tc.wantSlug {
+				t.Errorf("error code = %q, want %q (body: %s)", errBody.Code, tc.wantSlug, w.Body.String())
+			}
+		})
+	}
+}

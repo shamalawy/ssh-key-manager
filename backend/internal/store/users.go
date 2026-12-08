@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,11 +58,93 @@ type Role struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+const (
+	defaultSubjectCacheTTL = 15 * time.Second
+	maxSubjectCacheEntries = 2048
+)
+
+type subjectCacheKey struct {
+	tenantID uuid.UUID
+	userID   uuid.UUID
+}
+
+type cachedSubject struct {
+	subject   *authz.Subject
+	expiresAt time.Time
+}
+
 // Users is the repository for accounts, roles, and their bindings.
-type Users struct{ pool *db.Pool }
+type Users struct {
+	pool *db.Pool
+
+	cacheMu       sync.RWMutex
+	cache         map[subjectCacheKey]cachedSubject
+	cacheTTL      time.Duration
+	now           func() time.Time
+	loadSubjectDB func(ctx context.Context, tenantID, userID uuid.UUID) (*authz.Subject, error)
+}
 
 // NewUsers returns a Users repository.
-func NewUsers(pool *db.Pool) *Users { return &Users{pool: pool} }
+func NewUsers(pool *db.Pool) *Users {
+	return &Users{
+		pool:     pool,
+		cache:    make(map[subjectCacheKey]cachedSubject),
+		cacheTTL: defaultSubjectCacheTTL,
+		now:      time.Now,
+	}
+}
+
+func (s *Users) clockNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *Users) subjectTTL() time.Duration {
+	if s.cacheTTL > 0 {
+		return s.cacheTTL
+	}
+	return defaultSubjectCacheTTL
+}
+
+// InvalidateSubject drops cached subject permissions for userID across tenants.
+func (s *Users) InvalidateSubject(userID uuid.UUID) {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	for k := range s.cache {
+		if k.userID == userID {
+			delete(s.cache, k)
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
+// InvalidateTenantSubjects drops all cached subjects belonging to tenantID.
+func (s *Users) InvalidateTenantSubjects(tenantID uuid.UUID) {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	for k := range s.cache {
+		if k.tenantID == tenantID {
+			delete(s.cache, k)
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
+// InvalidateAllSubjects clears the entire subject cache.
+func (s *Users) InvalidateAllSubjects() {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	clear(s.cache)
+	s.cacheMu.Unlock()
+}
 
 const userColumns = `id, tenant_id, username, email, display_name, password_hash,
 	totp_secret, totp_enrolled, recovery_codes, active, must_change_pw,
@@ -186,6 +269,7 @@ func (s *Users) SetPassword(ctx context.Context, id uuid.UUID, hash string) erro
 	if err != nil {
 		return fmt.Errorf("store: setting password: %w", err)
 	}
+	s.InvalidateSubject(id)
 	return nil
 }
 
@@ -200,6 +284,7 @@ func (s *Users) SetTOTP(ctx context.Context, id uuid.UUID, secret string, enroll
 	if err != nil {
 		return fmt.Errorf("store: setting TOTP: %w", err)
 	}
+	s.InvalidateSubject(id)
 	return nil
 }
 
@@ -214,6 +299,7 @@ func (s *Users) SetRecoveryCodes(ctx context.Context, id uuid.UUID, recoveryCode
 	if err != nil {
 		return fmt.Errorf("store: setting recovery codes: %w", err)
 	}
+	s.InvalidateSubject(id)
 	return nil
 }
 
@@ -225,6 +311,7 @@ func (s *Users) SetActive(ctx context.Context, tenantID, id uuid.UUID, active bo
 	if err != nil {
 		return fmt.Errorf("store: setting user active state: %w", err)
 	}
+	s.InvalidateSubject(id)
 	return nil
 }
 
@@ -251,6 +338,7 @@ func (s *Users) EnsureSystemRoles(ctx context.Context, tenantID uuid.UUID) error
 			return fmt.Errorf("store: seeding role %q: %w", role.Name, err)
 		}
 	}
+	s.InvalidateTenantSubjects(tenantID)
 	return nil
 }
 
@@ -302,6 +390,7 @@ func (s *Users) GrantRole(ctx context.Context, userID, roleID uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("store: granting role: %w", err)
 	}
+	s.InvalidateSubject(userID)
 	return nil
 }
 
@@ -311,14 +400,65 @@ func (s *Users) RevokeRole(ctx context.Context, userID, roleID uuid.UUID) error 
 	if err != nil {
 		return fmt.Errorf("store: revoking role: %w", err)
 	}
+	s.InvalidateSubject(userID)
 	return nil
 }
 
 // LoadSubject resolves a user's effective permissions for request-time checks.
 //
-// One query per source, flattened once. Everything after this is a map lookup,
-// so permission checks never touch the database.
+// Results are cached briefly per (tenant, user) and cloned on every store and
+// read so request-level mutations (SessionID, TokenID, Scopes, Restrict) never
+// bleed across requests. Mutating user, role, or session methods invalidate
+// affected entries immediately.
 func (s *Users) LoadSubject(ctx context.Context, tenantID, userID uuid.UUID) (*authz.Subject, error) {
+	key := subjectCacheKey{tenantID: tenantID, userID: userID}
+	now := s.clockNow()
+
+	s.cacheMu.RLock()
+	entry, ok := s.cache[key]
+	s.cacheMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		return entry.subject.Clone(), nil
+	}
+
+	var (
+		subject *authz.Subject
+		err     error
+	)
+	if s.loadSubjectDB != nil {
+		subject, err = s.loadSubjectDB(ctx, tenantID, userID)
+	} else {
+		subject, err = s.loadSubjectFromDB(ctx, tenantID, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	cachedAt := s.clockNow()
+	expiresAt := cachedAt.Add(s.subjectTTL())
+	stored := subject.Clone()
+
+	s.cacheMu.Lock()
+	if s.cache == nil {
+		s.cache = make(map[subjectCacheKey]cachedSubject)
+	}
+	if len(s.cache) >= maxSubjectCacheEntries {
+		for k, v := range s.cache {
+			if !cachedAt.Before(v.expiresAt) {
+				delete(s.cache, k)
+			}
+		}
+		if len(s.cache) >= maxSubjectCacheEntries {
+			clear(s.cache)
+		}
+	}
+	s.cache[key] = cachedSubject{subject: stored, expiresAt: expiresAt}
+	s.cacheMu.Unlock()
+
+	return subject, nil
+}
+
+func (s *Users) loadSubjectFromDB(ctx context.Context, tenantID, userID uuid.UUID) (*authz.Subject, error) {
 	u, err := s.Get(ctx, tenantID, userID)
 	if err != nil {
 		return nil, err
@@ -464,6 +604,7 @@ func (s *Users) UpdateProfile(ctx context.Context, tenantID, id uuid.UUID,
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: user %s", ErrNotFound, id)
 	}
+	s.InvalidateSubject(id)
 	return nil
 }
 
@@ -478,5 +619,6 @@ func (s *Users) Delete(ctx context.Context, tenantID, id uuid.UUID) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: user %s", ErrNotFound, id)
 	}
+	s.InvalidateSubject(id)
 	return nil
 }
