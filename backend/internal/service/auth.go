@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -126,16 +127,26 @@ func (s *AuthService) Login(ctx context.Context, tenantID uuid.UUID, req LoginRe
 	}
 
 	mfaVerified := false
+	usedRecoveryCode := false
+	recoveryRemaining := 0
 	if user.TOTPEnrolled {
 		if req.TOTPCode == "" {
 			return nil, ErrMFARequired
 		}
 		if !auth.VerifyTOTP(user.TOTPSecret, req.TOTPCode, time.Now()) {
-			if err := s.users.RecordFailedLogin(ctx, user.ID, MaxFailedLogins, LockoutDuration); err != nil {
-				return nil, fmt.Errorf("service: recording failed login: %w", err)
+			remaining, ok := consumeRecoveryCode(user.RecoveryCodes, req.TOTPCode)
+			if !ok {
+				if err := s.users.RecordFailedLogin(ctx, user.ID, MaxFailedLogins, LockoutDuration); err != nil {
+					return nil, fmt.Errorf("service: recording failed login: %w", err)
+				}
+				s.auditLogin(ctx, tenantID, &user.ID, req, audit.OutcomeFailure, "wrong TOTP or recovery code")
+				return nil, ErrInvalidCredentials
 			}
-			s.auditLogin(ctx, tenantID, &user.ID, req, audit.OutcomeFailure, "wrong TOTP code")
-			return nil, ErrInvalidCredentials
+			if err := s.users.SetRecoveryCodes(ctx, user.ID, remaining); err != nil {
+				return nil, fmt.Errorf("service: consuming recovery code: %w", err)
+			}
+			usedRecoveryCode = true
+			recoveryRemaining = len(remaining)
 		}
 		mfaVerified = true
 	}
@@ -158,7 +169,14 @@ func (s *AuthService) Login(ctx context.Context, tenantID uuid.UUID, req LoginRe
 		return nil, err
 	}
 
-	s.auditLogin(ctx, tenantID, &user.ID, req, audit.OutcomeSuccess, "")
+	if usedRecoveryCode {
+		s.auditLogin(ctx, tenantID, &user.ID, req, audit.OutcomeSuccess, "", map[string]any{
+			"recovery_code_used":       true,
+			"recovery_codes_remaining": recoveryRemaining,
+		})
+	} else {
+		s.auditLogin(ctx, tenantID, &user.ID, req, audit.OutcomeSuccess, "")
+	}
 
 	user.PasswordHash = ""
 	user.TOTPSecret = ""
@@ -419,7 +437,7 @@ func (s *AuthService) Bootstrap(ctx context.Context, tenantID uuid.UUID, usernam
 	return user, nil
 }
 
-func (s *AuthService) auditLogin(ctx context.Context, tenantID uuid.UUID, userID *uuid.UUID, req LoginRequest, outcome audit.Outcome, reason string) {
+func (s *AuthService) auditLogin(ctx context.Context, tenantID uuid.UUID, userID *uuid.UUID, req LoginRequest, outcome audit.Outcome, reason string, extra ...map[string]any) {
 	action := audit.ActionLogin
 	if outcome != audit.OutcomeSuccess {
 		action = audit.ActionLoginFailed
@@ -428,6 +446,11 @@ func (s *AuthService) auditLogin(ctx context.Context, tenantID uuid.UUID, userID
 	detail := map[string]any{"username": req.Username}
 	if reason != "" {
 		detail["reason"] = reason
+	}
+	for _, m := range extra {
+		for k, v := range m {
+			detail[k] = v
+		}
 	}
 
 	_, _ = s.audit.Log(ctx, audit.Event{
@@ -472,6 +495,39 @@ func hashRecoveryCodes(codes []string) []string {
 		out[i] = hex.EncodeToString(sum[:])
 	}
 	return out
+}
+
+func normalizeRecoveryCode(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) == 10 && !strings.Contains(s, "-") {
+		return s[:5] + "-" + s[5:]
+	}
+	return s
+}
+
+func consumeRecoveryCode(storedHashes []string, submitted string) ([]string, bool) {
+	norm := normalizeRecoveryCode(submitted)
+	if norm == "" || len(storedHashes) == 0 {
+		return nil, false
+	}
+
+	sum := sha256.Sum256([]byte(norm))
+	candidate := hex.EncodeToString(sum[:])
+
+	matchIdx := -1
+	for i, h := range storedHashes {
+		if len(h) == len(candidate) && subtle.ConstantTimeCompare([]byte(h), []byte(candidate)) == 1 {
+			matchIdx = i
+		}
+	}
+	if matchIdx < 0 {
+		return nil, false
+	}
+
+	remaining := make([]string, 0, len(storedHashes)-1)
+	remaining = append(remaining, storedHashes[:matchIdx]...)
+	remaining = append(remaining, storedHashes[matchIdx+1:]...)
+	return remaining, true
 }
 
 // SetTokens enables API token authentication.

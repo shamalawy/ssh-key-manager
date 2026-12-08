@@ -79,6 +79,10 @@ type DeployOptions struct {
 	VerifyAuth bool
 	// ChangesetID groups this deployment with others, for rotations.
 	ChangesetID *uuid.UUID
+	// IncludeKeyIDs and ExcludeKeyIDs simulate adding or removing assignments
+	// during a DryRun preview without mutating the database.
+	IncludeKeyIDs []uuid.UUID
+	ExcludeKeyIDs []uuid.UUID
 }
 
 // DeployResult reports what a convergence run did.
@@ -109,6 +113,10 @@ type DeployResult struct {
 
 // Deploy converges one principal on its assigned keys.
 func (s *DeployService) Deploy(ctx context.Context, subject *authz.Subject, targetID, principalID uuid.UUID, opts DeployOptions) (*DeployResult, error) {
+	if !opts.DryRun && (len(opts.IncludeKeyIDs) > 0 || len(opts.ExcludeKeyIDs) > 0) {
+		return nil, fmt.Errorf("service: include_key_ids and exclude_key_ids are only valid with dry_run")
+	}
+
 	perm := authz.PermDeployExecute
 	if opts.DryRun {
 		perm = authz.PermDeployDryRun
@@ -131,6 +139,12 @@ func (s *DeployService) Deploy(ctx context.Context, subject *authz.Subject, targ
 	desired, assignments, err := s.desiredKeys(ctx, subject.TenantID, principalID)
 	if err != nil {
 		return nil, err
+	}
+	if opts.DryRun && (len(opts.IncludeKeyIDs) > 0 || len(opts.ExcludeKeyIDs) > 0) {
+		desired, assignments, err = s.applyDryRunOverrides(ctx, subject.TenantID, desired, assignments, opts.IncludeKeyIDs, opts.ExcludeKeyIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	result := &DeployResult{
@@ -537,6 +551,67 @@ func (s *DeployService) desiredKeys(ctx context.Context, tenantID, principalID u
 	}
 
 	return desired, active, nil
+}
+
+func (s *DeployService) applyDryRunOverrides(
+	ctx context.Context,
+	tenantID uuid.UUID,
+	desired []connectors.DesiredKey,
+	assignments []store.Assignment,
+	includeIDs, excludeIDs []uuid.UUID,
+) ([]connectors.DesiredKey, []store.Assignment, error) {
+	return filterDryRunDesired(desired, assignments, includeIDs, excludeIDs, func(id uuid.UUID) (*store.Key, error) {
+		return s.keys.Get(ctx, tenantID, id)
+	})
+}
+
+func filterDryRunDesired(
+	desired []connectors.DesiredKey,
+	assignments []store.Assignment,
+	includeIDs, excludeIDs []uuid.UUID,
+	lookupKey func(uuid.UUID) (*store.Key, error),
+) ([]connectors.DesiredKey, []store.Assignment, error) {
+	excludeSet := make(map[uuid.UUID]bool, len(excludeIDs))
+	for _, id := range excludeIDs {
+		excludeSet[id] = true
+	}
+
+	filteredDesired := make([]connectors.DesiredKey, 0, len(desired)+len(includeIDs))
+	filteredAssignments := make([]store.Assignment, 0, len(assignments))
+	presentSet := make(map[uuid.UUID]bool, len(assignments)+len(includeIDs))
+
+	for i, a := range assignments {
+		if excludeSet[a.KeyID] {
+			continue
+		}
+		if i < len(desired) {
+			filteredDesired = append(filteredDesired, desired[i])
+		}
+		filteredAssignments = append(filteredAssignments, a)
+		presentSet[a.KeyID] = true
+	}
+
+	for _, id := range includeIDs {
+		if presentSet[id] || excludeSet[id] {
+			continue
+		}
+		key, err := lookupKey(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch key.Status {
+		case store.KeyStatusRevoked, store.KeyStatusCompromised, store.KeyStatusDestroyed:
+			continue
+		}
+		filteredDesired = append(filteredDesired, connectors.DesiredKey{
+			PublicLine:  key.PublicKey,
+			Fingerprint: key.Fingerprint,
+			Comment:     key.Comment,
+		})
+		presentSet[id] = true
+	}
+
+	return filteredDesired, filteredAssignments, nil
 }
 
 // managedFingerprints lists every fingerprint SKM knows about, so pruning can

@@ -184,43 +184,45 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
       <div class="empty"><span class="spinner"></span> Loading…</div>
     }
 
-    <div class="card feed">
-      <div class="card-header">
-        <h2>Recent activity</h2>
-        <a routerLink="/settings/audit" class="small">View the full trail →</a>
-      </div>
-
-      @if (recent().length === 0) {
-        <div class="empty">Nothing has happened yet.</div>
-      } @else {
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>Outcome</th></tr>
-            </thead>
-            <tbody>
-              @for (e of recent(); track e.seq) {
-                <tr>
-                  <td class="faint small">{{ e.occurred_at | date:'MMM d, HH:mm:ss' }}</td>
-                  <td>{{ e.actor_name }}</td>
-                  <td class="mono">{{ e.action }}</td>
-                  <td class="muted truncate">{{ e.resource_name || '—' }}</td>
-                  <td>
-                    <span class="badge" [class.ok]="e.outcome === 'success'"
-                          [class.danger]="e.outcome !== 'success'">{{ e.outcome }}</span>
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
+    @if (auth.can('audit.read')) {
+      <div class="card feed">
+        <div class="card-header">
+          <h2>Recent activity</h2>
+          <a routerLink="/settings/audit" class="small">View the full trail →</a>
         </div>
-      }
-    </div>
+
+        @if (recent().length === 0) {
+          <div class="empty">Nothing has happened yet.</div>
+        } @else {
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>Outcome</th></tr>
+              </thead>
+              <tbody>
+                @for (e of recent(); track e.seq) {
+                  <tr>
+                    <td class="faint small">{{ e.occurred_at | date:'MMM d, HH:mm:ss' }}</td>
+                    <td>{{ e.actor_name }}</td>
+                    <td class="mono">{{ e.action }}</td>
+                    <td class="muted truncate">{{ e.resource_name || '—' }}</td>
+                    <td>
+                      <span class="badge" [class.ok]="e.outcome === 'success'"
+                            [class.danger]="e.outcome !== 'success'">{{ e.outcome }}</span>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+    }
   `,
 })
 export class OverviewPage implements OnInit {
   private readonly api = inject(Api);
-  private readonly auth = inject(Auth);
+  protected readonly auth = inject(Auth);
 
   protected readonly stats = signal<Stats | null>(null);
   protected readonly vault = signal<VaultStatus | null>(null);
@@ -232,7 +234,7 @@ export class OverviewPage implements OnInit {
   protected readonly step1Done = computed(() => this.auth.totpEnrolled());
   protected readonly step2Done = computed(() => (this.stats()?.targets ?? 0) > 0);
   protected readonly step3Done = computed(() => (this.stats()?.active_keys ?? 0) > 0);
-  protected readonly step4Done = computed(() => this.assignments().length > 0);
+  protected readonly step4Done = computed(() => this.assignments().some((a) => a.actual_state === 'present'));
   protected readonly step5Done = computed(() => !!this.stats()?.last_backup_at);
 
   protected readonly checkedSteps = computed(() => {
@@ -255,15 +257,21 @@ export class OverviewPage implements OnInit {
     });
     // A sealed vault or a missing permission should not blank the page, so
     // these are best-effort.
-    this.api.vaultStatus().subscribe({ next: (v) => this.vault.set(v), error: (err: Error) => this.error.set(err.message) });
-    this.api.listAudit({ limit: 12 }).subscribe({
-      next: (r) => this.recent.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
-    this.api.listAssignments().subscribe({
-      next: (r) => this.assignments.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
+    if (this.auth.can('vault.status')) {
+      this.api.vaultStatus().subscribe({ next: (v) => this.vault.set(v), error: () => {} });
+    }
+    if (this.auth.can('audit.read')) {
+      this.api.listAudit({ limit: 12 }).subscribe({
+        next: (r) => this.recent.set(r.items),
+        error: () => {},
+      });
+    }
+    if (this.auth.can('key.read')) {
+      this.api.listAssignments().subscribe({
+        next: (r) => this.assignments.set(r.items),
+        error: () => {},
+      });
+    }
   }
 
   protected hideChecklist(): void {

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -343,6 +343,7 @@ export class KeysPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
   private readonly confirm = inject(Confirm);
+  private readonly cdr = inject(ChangeDetectorRef);
 
   protected readonly keys = signal<ManagedKey[]>([]);
   protected readonly algorithms = signal<string[]>(['ed25519']);
@@ -472,8 +473,12 @@ export class KeysPage implements OnInit {
       if (!this.importDraft.name) {
         this.importDraft.name = file.name.replace(/\.(pem|key|txt)$/i, '');
       }
+      this.cdr.markForCheck();
     };
-    reader.onerror = () => this.formError.set(`Could not read ${file.name}.`);
+    reader.onerror = () => {
+      this.formError.set(`Could not read ${file.name}.`);
+      this.cdr.markForCheck();
+    };
     reader.readAsText(file);
   }
 

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
@@ -249,6 +249,7 @@ export class ConnectionsPage implements OnInit {
   private readonly api = inject(Api);
   private readonly confirm = inject(Confirm);
   protected readonly auth = inject(Auth);
+  private readonly cdr = inject(ChangeDetectorRef);
 
   protected readonly credentials = signal<Credential[]>([]);
   protected readonly targets = signal<Target[]>([]);
@@ -327,8 +328,12 @@ export class ConnectionsPage implements OnInit {
     reader.onload = () => {
       this.draft.secret = String(reader.result ?? '');
       if (!this.draft.name) this.draft.name = file.name.replace(/\.(pem|key|txt)$/i, '');
+      this.cdr.markForCheck();
     };
-    reader.onerror = () => this.formError.set(`Could not read ${file.name}.`);
+    reader.onerror = () => {
+      this.formError.set(`Could not read ${file.name}.`);
+      this.cdr.markForCheck();
+    };
     reader.readAsText(file);
   }
 

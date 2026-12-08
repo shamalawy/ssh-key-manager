@@ -17,7 +17,7 @@ import { Auth } from '../../core/auth';
     <h1>Settings</h1>
     <nav class="tabs" aria-label="Settings sections">
       @for (tab of tabs; track tab.path) {
-        @if (!tab.permission || auth.can(tab.permission)) {
+        @if (canShow(tab)) {
           <a [routerLink]="tab.path" routerLinkActive="active">{{ tab.label }}</a>
         }
       }
@@ -28,14 +28,19 @@ import { Auth } from '../../core/auth';
 export class SettingsPage {
   protected readonly auth = inject(Auth);
 
-  protected readonly tabs = [
+  protected readonly tabs: { path: string; label: string; permissions?: string[] }[] = [
     { path: '/settings/account', label: 'Account' },
-    { path: '/settings/users', label: 'Users & tokens', permission: 'user.read' },
-    { path: '/settings/backups', label: 'Backups', permission: 'backup.read' },
-    { path: '/settings/jobs', label: 'Jobs', permission: 'job.read' },
-    { path: '/settings/audit', label: 'Audit trail', permission: 'audit.read' },
-    { path: '/settings/notifications', label: 'Notifications', permission: 'webhook.read' },
+    { path: '/settings/users', label: 'Users & tokens', permissions: ['user.read', 'role.read', 'api_token.read'] },
+    { path: '/settings/backups', label: 'Backups', permissions: ['backup.read'] },
+    { path: '/settings/jobs', label: 'Jobs', permissions: ['job.read'] },
+    { path: '/settings/audit', label: 'Audit trail', permissions: ['audit.read'] },
+    { path: '/settings/notifications', label: 'Notifications', permissions: ['webhook.read'] },
     { path: '/settings/api', label: 'API' },
-    { path: '/settings/vault', label: 'Vault', permission: 'vault.status' },
+    { path: '/settings/vault', label: 'Vault', permissions: ['vault.status'] },
   ];
+
+  protected canShow(tab: { permissions?: string[] }): boolean {
+    if (!tab.permissions?.length) return true;
+    return tab.permissions.some((p) => this.auth.can(p));
+  }
 }

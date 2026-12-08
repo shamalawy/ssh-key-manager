@@ -4,10 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { forkJoin } from 'rxjs';
 
-import { Api } from '../../core/api';
+import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { Modal } from '../../shared/modal';
+import { StepUp } from '../../shared/stepup';
 import type { Assignment, Consumer, DeployResult, ManagedKey, Principal, Target } from '../../core/models';
 
 /**
@@ -33,7 +35,7 @@ interface TableRow {
 
 @Component({
   selector: 'skm-deploy',
-  imports: [FormsModule, DatePipe, Alerts, RouterLink],
+  imports: [FormsModule, DatePipe, Alerts, Modal, StepUp, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
@@ -209,6 +211,12 @@ interface TableRow {
                   </div>
                 </span>
               </label>
+
+              @if (!hasPreviewResults()) {
+                <div style="margin-top: 0.9rem;">
+                  <button class="primary" type="button" (click)="runPreviews()">Preview changes</button>
+                </div>
+              }
             </div>
 
             <div class="results-grid" style="padding: 0 1rem;">
@@ -267,7 +275,7 @@ interface TableRow {
             <div class="empty">
               @if (!selectedKey()) {
                 Pick a key first.
-              } @else if (checkedCount() === 0) {
+              } @else if (previewRows().length === 0) {
                 Select at least one login to deploy on.
               } @else {
                 Preview the changes first.
@@ -280,7 +288,7 @@ interface TableRow {
                         [disabled]="applyBusy()"
                         (click)="apply()">
                   @if (applyBusy()) { <span class="spinner"></span> }
-                  Deploy on {{ checkedCount() }} logins
+                  Deploy on {{ previewRows().length }} {{ previewRows().length === 1 ? 'login' : 'logins' }}
                 </button>
               } @else {
                 <p class="small faint">
@@ -588,6 +596,14 @@ interface TableRow {
         </div>
       </div>
     }
+
+    @if (needsStepUp()) {
+      <skm-modal title="Verify your second factor" (close)="cancelRollbackStepUp()">
+        <skm-stepup message="Rolling back a deployment needs a second-factor code verified in the last few minutes."
+                    (verified)="retryPendingRollback()"
+                    (cancelled)="cancelRollbackStepUp()" />
+      </skm-modal>
+    }
   `,
 })
 export class DeployPage implements OnInit {
@@ -665,15 +681,15 @@ export class DeployPage implements OnInit {
   protected readonly rowChecked = signal<Record<string, boolean>>({});
 
   protected readonly checkedCount = computed(() => {
-    return Object.values(this.rowChecked()).filter(Boolean).length;
+    return this.allRows().filter(r => r.checked).length;
   });
 
   protected readonly previewRows = computed(() => {
-    return this.allRows().filter(r => this.rowChecked()[r.key]);
+    return this.allRows().filter(r => r.checked || (!r.checked && !!r.assignment));
   });
 
   protected readonly canPreview = computed(() => {
-    return !!this.selectedKey() && this.checkedCount() > 0;
+    return !!this.selectedKey() && this.previewRows().length > 0;
   });
 
   // Card 3: Previews
@@ -681,11 +697,12 @@ export class DeployPage implements OnInit {
   protected readonly prune = signal(false);
   protected readonly previewResults = signal<Record<string, Outcome>>({});
   protected readonly previewBusy = signal(false);
+  protected readonly hasPreviewResults = computed(() => Object.keys(this.previewResults()).length > 0);
 
   protected readonly canApply = computed(() => {
     if (!this.canPreview()) return false;
     const results = this.previewResults();
-    // Can apply if we have previews for all checked rows
+    // Can apply if we have previews for all rows being changed or deployed
     return this.previewRows().every(r => !!results[r.key]);
   });
 
@@ -705,6 +722,8 @@ export class DeployPage implements OnInit {
   protected readonly busyId = signal<string | null>(null);
   protected readonly error = signal<string | null>(null);
   protected readonly notice = signal<string | null>(null);
+  protected readonly needsStepUp = signal(false);
+  private pendingRollback: { row: TableRow; snapshotId: string } | null = null;
 
   // Clients tab
   protected readonly consumerFilterText = signal('');
@@ -851,13 +870,13 @@ export class DeployPage implements OnInit {
   }
 
   protected runPreviews(): void {
-    if (!this.canPreview()) return;
+    const keyId = this.selectedKeyId();
+    if (!this.canPreview() || !keyId) return;
 
     this.previewBusy.set(true);
     this.error.set(null);
     const rows = this.previewRows();
     const results: Record<string, Outcome> = {};
-    let completed = 0;
 
     // Run deploys sequentially with a simple loop and subscriptions
     const runNext = (index: number) => {
@@ -868,12 +887,17 @@ export class DeployPage implements OnInit {
       }
 
       const row = rows[index];
+      const includeKeyIds = row.checked && !row.assignment ? [keyId] : undefined;
+      const excludeKeyIds = !row.checked && !!row.assignment ? [keyId] : undefined;
+
       this.api.deploy({
         target_id: row.target.id,
         principal_id: row.principal.id,
         dry_run: true,
         prune: this.prune(),
         verify_auth: this.verifyAuth(),
+        include_key_ids: includeKeyIds,
+        exclude_key_ids: excludeKeyIds,
       }).subscribe({
         next: (result) => {
           results[row.key] = result;
@@ -890,62 +914,77 @@ export class DeployPage implements OnInit {
   }
 
   protected apply(): void {
-    if (!this.canApply()) return;
+    const keyId = this.selectedKeyId();
+    if (!this.canApply() || !keyId) return;
 
     const rows = this.previewRows();
     this.applyBusy.set(true);
     this.error.set(null);
+    this.notice.set(null);
     const results: Record<string, {result?: DeployResult, error?: string}> = {};
+    const failedSync = new Set<string>();
 
-    // Step 1: Sync assignments (create missing, delete unchecked)
-    const toCreate: Promise<void>[] = [];
-    const toDelete: Promise<void>[] = [];
+    // Step 1: Sync assignments using effective checked state (create missing, delete unchecked)
+    const syncTasks: Promise<void>[] = [];
 
     for (const row of this.allRows()) {
-      const isChecked = this.rowChecked()[row.key];
+      const isChecked = row.checked;
       const hasAssignment = !!row.assignment;
 
       if (isChecked && !hasAssignment) {
-        // Create assignment
-        toCreate.push(
+        syncTasks.push(
           new Promise(resolve => {
             this.api.createAssignment({
-              key_id: this.selectedKeyId()!,
+              key_id: keyId,
               target_id: row.target.id,
               principal_id: row.principal.id,
               options: [],
             }).subscribe({
               next: () => resolve(),
-              error: () => resolve(), // swallow errors, proceed
+              error: (err: Error) => {
+                failedSync.add(row.key);
+                results[row.key] = { error: `Could not plan assignment: ${err.message}` };
+                resolve();
+              },
             });
           })
         );
       } else if (!isChecked && hasAssignment) {
-        // Delete assignment
-        toDelete.push(
+        syncTasks.push(
           new Promise(resolve => {
             this.api.deleteAssignment(row.assignment!.id).subscribe({
               next: () => resolve(),
-              error: () => resolve(), // swallow errors, proceed
+              error: (err: Error) => {
+                failedSync.add(row.key);
+                results[row.key] = { error: `Could not remove assignment: ${err.message}` };
+                resolve();
+              },
             });
           })
         );
       }
     }
 
-    Promise.all([...toCreate, ...toDelete]).then(() => {
-      // Step 2: Run deploys sequentially
+    Promise.all(syncTasks).then(() => {
+      // Step 2: Run deploys sequentially for rows whose assignment sync succeeded
+      const deployRows = rows.filter(r => !failedSync.has(r.key));
+
       const runDeploy = (index: number) => {
-        if (index >= rows.length) {
+        if (index >= deployRows.length) {
           this.applyBusy.set(false);
           this.applyResults.set(results);
           this.loadAssignments();
-          this.notice.set('Deployments complete.');
-          setTimeout(() => this.notice.set(null), 3000);
+          const failures = Object.values(results).filter(r => !!r.error).length;
+          if (failures > 0) {
+            this.error.set(`${failures} login(s) failed during deployment. See details below.`);
+          } else {
+            this.notice.set('Deployments complete.');
+            setTimeout(() => this.notice.set(null), 3000);
+          }
           return;
         }
 
-        const row = rows[index];
+        const row = deployRows[index];
         this.api.deploy({
           target_id: row.target.id,
           principal_id: row.principal.id,
@@ -976,22 +1015,44 @@ export class DeployPage implements OnInit {
       danger: true,
     }).then(ok => {
       if (!ok) return;
-
-      this.busyId.set(row.key);
-      this.api.rollback(snapshotId).subscribe({
-        next: () => {
-          this.busyId.set(null);
-          this.error.set(null);
-          this.notice.set('Rolled back successfully.');
-          this.loadAssignments();
-          setTimeout(() => this.notice.set(null), 3000);
-        },
-        error: (err: Error) => {
-          this.busyId.set(null);
-          this.error.set(err.message);
-        },
-      });
+      this.executeRollback(row, snapshotId);
     });
+  }
+
+  private executeRollback(row: TableRow, snapshotId: string): void {
+    this.busyId.set(row.key);
+    this.error.set(null);
+    this.api.rollback(snapshotId).subscribe({
+      next: () => {
+        this.busyId.set(null);
+        this.pendingRollback = null;
+        this.notice.set('Rolled back successfully.');
+        this.loadAssignments();
+        setTimeout(() => this.notice.set(null), 3000);
+      },
+      error: (err: Error) => {
+        this.busyId.set(null);
+        if (mfaRequired(err)) {
+          this.pendingRollback = { row, snapshotId };
+          this.needsStepUp.set(true);
+          return;
+        }
+        this.error.set(err.message);
+      },
+    });
+  }
+
+  protected retryPendingRollback(): void {
+    this.needsStepUp.set(false);
+    const pending = this.pendingRollback;
+    if (pending) {
+      this.executeRollback(pending.row, pending.snapshotId);
+    }
+  }
+
+  protected cancelRollbackStepUp(): void {
+    this.needsStepUp.set(false);
+    this.pendingRollback = null;
   }
 
   private loadAssignments(): void {

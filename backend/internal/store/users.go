@@ -203,6 +203,20 @@ func (s *Users) SetTOTP(ctx context.Context, id uuid.UUID, secret string, enroll
 	return nil
 }
 
+// SetRecoveryCodes replaces the stored hashed recovery codes for a user.
+func (s *Users) SetRecoveryCodes(ctx context.Context, id uuid.UUID, recoveryCodes []string) error {
+	if recoveryCodes == nil {
+		recoveryCodes = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE users SET recovery_codes = $2, updated_at = now()
+		WHERE id = $1`, id, recoveryCodes)
+	if err != nil {
+		return fmt.Errorf("store: setting recovery codes: %w", err)
+	}
+	return nil
+}
+
 // SetActive enables or disables an account.
 func (s *Users) SetActive(ctx context.Context, tenantID, id uuid.UUID, active bool) error {
 	_, err := s.pool.Exec(ctx,

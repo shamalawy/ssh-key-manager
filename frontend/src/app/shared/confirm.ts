@@ -91,7 +91,7 @@ export class Confirm {
           <label>
             @if (p.opts.label) { <span class="label">{{ p.opts.label }}</span> }
             <input #field [type]="p.opts.type ?? 'text'" [placeholder]="p.opts.placeholder ?? ''"
-                   [(ngModel)]="value" name="confirm-value" (keydown.enter)="submit()"
+                   [ngModel]="value()" (ngModelChange)="value.set($event)" name="confirm-value" (keydown.enter)="submit()"
                    [attr.autocomplete]="p.opts.type === 'password' ? 'off' : null" />
           </label>
         }
@@ -109,7 +109,7 @@ export class Confirm {
 })
 export class ConfirmHost {
   protected readonly confirm = inject(Confirm);
-  protected value = '';
+  protected readonly value = signal('');
 
   private readonly field = viewChild<ElementRef<HTMLInputElement>>('field');
   private readonly primary = viewChild<ElementRef<HTMLButtonElement>>('primary');
@@ -117,14 +117,14 @@ export class ConfirmHost {
   protected readonly ready = computed(() => {
     const p = this.confirm.current();
     if (!p || !p.withInput) return true;
-    return this.value.length >= (p.opts.minLength ?? 1);
+    return this.value().length >= (p.opts.minLength ?? 1);
   });
 
   constructor() {
     effect(() => {
       const p = this.confirm.current();
       if (!p) return;
-      this.value = p.opts.initial ?? '';
+      this.value.set(p.opts.initial ?? '');
       // The dialog is inserted this frame; focus it on the next one.
       setTimeout(() => (this.field()?.nativeElement ?? this.primary()?.nativeElement)?.focus());
     });
@@ -134,8 +134,9 @@ export class ConfirmHost {
     const p = this.confirm.current();
     if (!p) return;
     if (p.withInput) {
-      if (this.value.length < (p.opts.minLength ?? 1)) return;
-      this.confirm.answer(this.value);
+      const v = this.value();
+      if (v.length < (p.opts.minLength ?? 1)) return;
+      this.confirm.answer(v);
     } else {
       this.confirm.answer('');
     }

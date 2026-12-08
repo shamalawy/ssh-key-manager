@@ -476,6 +476,8 @@ func (s *Server) routes() []Route {
 				{Name: "dry_run", Type: "boolean", Description: "Render the diff and stop."},
 				{Name: "prune", Type: "boolean", Description: "Remove managed keys that are no longer assigned. Off by default, so a deployment only ever adds."},
 				{Name: "verify_auth", Type: "boolean", Description: "Open a fresh connection with each deployed key to prove it authenticates, rather than trusting that the file was written."},
+				{Name: "include_key_ids", Type: "string[]", Description: "Preview-only (requires dry_run): simulate adding these keys without saving assignments."},
+				{Name: "exclude_key_ids", Type: "string[]", Description: "Preview-only (requires dry_run): simulate removing these keys without saving assignments."},
 			},
 		},
 		{

@@ -55,8 +55,8 @@ import type { ApiError } from '../../core/api';
           @if (needsTotp()) {
             <label>
               <span class="label">Authentication code</span>
-              <input name="totp" inputmode="numeric" autocomplete="one-time-code"
-                     maxlength="6" placeholder="000000"
+              <input name="totp" autocomplete="one-time-code"
+                     maxlength="32" placeholder="000000 or xxxxx-xxxxx"
                      [(ngModel)]="totpCode" [disabled]="busy()" />
               <div class="help" style="margin-top: 0.4rem; font-size: 0.8rem; color: var(--text-muted);">
                 Enter the 6-digit code from your authenticator, or a recovery code.
@@ -64,7 +64,7 @@ import type { ApiError } from '../../core/api';
             </label>
           }
 
-          <button class="primary" type="submit" [disabled]="busy() || !username || !password || (needsTotp() && totpCode.length !== 6)">
+          <button class="primary" type="submit" [disabled]="busy() || !username || !password || (needsTotp() && totpCode.trim().length < 6)">
             @if (busy()) { <span class="spinner"></span> Signing in… } @else { Sign in }
           </button>
         </form>
@@ -90,7 +90,7 @@ export class Login {
     this.busy.set(true);
     this.error.set(null);
 
-    this.auth.login(this.username, this.password, this.totpCode || undefined).subscribe({
+    this.auth.login(this.username, this.password, this.totpCode.trim() || undefined).subscribe({
       next: () => {
         this.busy.set(false);
         void this.router.navigate(['/overview']);

@@ -687,11 +687,13 @@ func (s *Server) handleDeleteAssignment(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TargetID    uuid.UUID `json:"target_id"`
-		PrincipalID uuid.UUID `json:"principal_id"`
-		DryRun      bool      `json:"dry_run"`
-		Prune       bool      `json:"prune"`
-		VerifyAuth  bool      `json:"verify_auth"`
+		TargetID      uuid.UUID   `json:"target_id"`
+		PrincipalID   uuid.UUID   `json:"principal_id"`
+		DryRun        bool        `json:"dry_run"`
+		Prune         bool        `json:"prune"`
+		VerifyAuth    bool        `json:"verify_auth"`
+		IncludeKeyIDs []uuid.UUID `json:"include_key_ids"`
+		ExcludeKeyIDs []uuid.UUID `json:"exclude_key_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
@@ -701,9 +703,19 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badRequest("both target_id and principal_id are required"))
 		return
 	}
+	if !req.DryRun && (len(req.IncludeKeyIDs) > 0 || len(req.ExcludeKeyIDs) > 0) {
+		writeError(w, badRequest("include_key_ids and exclude_key_ids are only valid with dry_run"))
+		return
+	}
 
 	res, err := s.Deploy.Deploy(r.Context(), subjectFrom(r.Context()), req.TargetID, req.PrincipalID,
-		service.DeployOptions{DryRun: req.DryRun, Prune: req.Prune, VerifyAuth: req.VerifyAuth})
+		service.DeployOptions{
+			DryRun:        req.DryRun,
+			Prune:         req.Prune,
+			VerifyAuth:    req.VerifyAuth,
+			IncludeKeyIDs: req.IncludeKeyIDs,
+			ExcludeKeyIDs: req.ExcludeKeyIDs,
+		})
 	if err != nil {
 		writeError(w, err)
 		return

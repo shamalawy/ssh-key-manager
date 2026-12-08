@@ -300,6 +300,7 @@ export class Api {
   deploy(body: {
     target_id: string; principal_id: string;
     dry_run?: boolean; prune?: boolean; verify_auth?: boolean;
+    include_key_ids?: string[]; exclude_key_ids?: string[];
   }): Observable<DeployResult> {
     return this.post<DeployResult>('/deploy', body);
   }

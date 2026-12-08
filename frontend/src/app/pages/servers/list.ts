@@ -1,17 +1,18 @@
-import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
-import { Api } from '../../core/api';
+import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
+import { StepUp } from '../../shared/stepup';
 import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Principal, Snapshot, Target } from '../../core/models';
 
 @Component({
   selector: 'skm-server-list',
-  imports: [FormsModule, DatePipe, Alerts, Modal],
+  imports: [FormsModule, DatePipe, Alerts, Modal, StepUp],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .toolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
@@ -569,12 +570,21 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
         </div>
       </skm-modal>
     }
+
+    @if (needsStepUp()) {
+      <skm-modal title="Verify your second factor" (close)="cancelRollbackStepUp()">
+        <skm-stepup message="Rolling back a server's authorized_keys needs a second-factor code verified in the last few minutes."
+                    (verified)="retryPendingRollback()"
+                    (cancelled)="cancelRollbackStepUp()" />
+      </skm-modal>
+    }
   `,
 })
 export class ServerListPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
   private readonly confirm = inject(Confirm);
+  private readonly cdr = inject(ChangeDetectorRef);
 
   protected readonly targets = signal<Target[]>([]);
   protected readonly credentials = signal<Credential[]>([]);
@@ -595,6 +605,8 @@ export class ServerListPage implements OnInit {
   protected readonly editing = signal<Target | null>(null);
   protected readonly selected = signal<Target | null>(null);
   protected readonly editingPrincipal = signal<string | null>(null);
+  protected readonly needsStepUp = signal(false);
+  private pendingRollback: Snapshot | null = null;
   /** Which login's rendered authorized_keys is expanded, and its content. */
   protected readonly keysFor = signal<string | null>(null);
   protected readonly keysText = signal<string>('');
@@ -814,8 +826,12 @@ export class ServerListPage implements OnInit {
     const reader = new FileReader();
     reader.onload = () => {
       this.draft.newConnSecret = String(reader.result ?? '');
+      this.cdr.markForCheck();
     };
-    reader.onerror = () => this.formError.set(`Could not read ${file.name}.`);
+    reader.onerror = () => {
+      this.formError.set(`Could not read ${file.name}.`);
+      this.cdr.markForCheck();
+    };
     reader.readAsText(file);
   }
 
@@ -1014,19 +1030,43 @@ export class ServerListPage implements OnInit {
       danger: true,
     }))) return;
 
+    this.executeRollback(s);
+  }
+
+  private executeRollback(s: Snapshot): void {
     this.busyId.set(s.id);
+    this.error.set(null);
     this.api.rollback(s.id).subscribe({
       next: (r) => {
         this.busyId.set(null);
+        this.pendingRollback = null;
         this.notice.set(`Rolled ${r.target_name}/${r.username} back to ${r.key_count} key(s).`);
         this.selected.set(null);
         this.reload();
       },
       error: (err: Error) => {
         this.busyId.set(null);
+        if (mfaRequired(err)) {
+          this.pendingRollback = s;
+          this.needsStepUp.set(true);
+          return;
+        }
         this.error.set(err.message);
       },
     });
+  }
+
+  protected retryPendingRollback(): void {
+    this.needsStepUp.set(false);
+    const pending = this.pendingRollback;
+    if (pending) {
+      this.executeRollback(pending);
+    }
+  }
+
+  protected cancelRollbackStepUp(): void {
+    this.needsStepUp.set(false);
+    this.pendingRollback = null;
   }
 
   protected healthClass(t: Target): string {

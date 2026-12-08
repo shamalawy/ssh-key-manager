@@ -56,12 +56,18 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
     <skm-alerts [error]="error" [notice]="notice" />
 
     <div class="tabs">
-      <button class="ghost sm" type="button" [class.on]="tab() === 'users'"
-              (click)="tab.set('users')">Users</button>
-      <button class="ghost sm" type="button" [class.on]="tab() === 'roles'"
-              (click)="tab.set('roles')">Roles</button>
-      <button class="ghost sm" type="button" [class.on]="tab() === 'tokens'"
-              (click)="tab.set('tokens')">API tokens</button>
+      @if (auth.can('user.read')) {
+        <button class="ghost sm" type="button" [class.on]="tab() === 'users'"
+                (click)="tab.set('users')">Users</button>
+      }
+      @if (auth.can('role.read')) {
+        <button class="ghost sm" type="button" [class.on]="tab() === 'roles'"
+                (click)="tab.set('roles')">Roles</button>
+      }
+      @if (auth.can('api_token.read')) {
+        <button class="ghost sm" type="button" [class.on]="tab() === 'tokens'"
+                (click)="tab.set('tokens')">API tokens</button>
+      }
     </div>
 
     <!-- Users ---------------------------------------------------------- -->
@@ -408,26 +414,41 @@ export class UsersPage implements OnInit {
   protected tokenDraft = { name: '', expiresIn: '720h', scopes: '', permissions: [] as string[] };
 
   ngOnInit(): void {
+    if (this.auth.can('user.read')) {
+      this.tab.set('users');
+    } else if (this.auth.can('api_token.read')) {
+      this.tab.set('tokens');
+    } else if (this.auth.can('role.read')) {
+      this.tab.set('roles');
+    }
     this.reload();
   }
 
   protected reload(): void {
-    this.api.listUsers().subscribe({
-      next: (r) => this.users.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
-    this.api.listRoles().subscribe({
-      next: (r) => this.roles.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
-    this.api.listPermissions().subscribe({
-      next: (r) => this.permissions.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
-    this.api.listTokens().subscribe({
-      next: (r) => this.tokens.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
+    if (this.auth.can('user.read')) {
+      this.api.listUsers().subscribe({
+        next: (r) => this.users.set(r.items),
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
+    if (this.auth.can('role.read')) {
+      this.api.listRoles().subscribe({
+        next: (r) => this.roles.set(r.items),
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
+    if (this.auth.can('api_token.write') || this.auth.can('role.read')) {
+      this.api.listPermissions().subscribe({
+        next: (r) => this.permissions.set(r.items),
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
+    if (this.auth.can('api_token.read')) {
+      this.api.listTokens().subscribe({
+        next: (r) => this.tokens.set(r.items),
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
   }
 
   protected locked(u: User): boolean {
