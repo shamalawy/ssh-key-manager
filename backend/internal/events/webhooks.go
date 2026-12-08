@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/vault"
 )
@@ -40,33 +40,32 @@ type Dispatcher struct {
 	webhooks *store.Webhooks
 	vault    *vault.Vault
 	client   *http.Client
+	policy   netguard.Policy
 	log      *slog.Logger
 
 	maxAttempts int
 	baseBackoff time.Duration
 }
 
-// NewDispatcher builds a webhook dispatcher.
+// NewDispatcher builds a webhook dispatcher with the strict default outbound
+// network policy (blocking loopback, private, link-local, and metadata IPs).
+func NewDispatcher(webhooks *store.Webhooks, v *vault.Vault, log *slog.Logger) *Dispatcher {
+	return NewDispatcherWithPolicy(webhooks, v, log, netguard.Policy{})
+}
+
+// NewDispatcherWithPolicy builds a webhook dispatcher enforcing policy on
+// every outbound connection.
 //
 // The HTTP client sets an aggressive timeout and disables redirects: a webhook
 // endpoint that redirects is either misconfigured or trying to bounce a signed
 // SKM request somewhere it was not addressed to.
-func NewDispatcher(webhooks *store.Webhooks, v *vault.Vault, log *slog.Logger) *Dispatcher {
+func NewDispatcherWithPolicy(webhooks *store.Webhooks, v *vault.Vault, log *slog.Logger, policy netguard.Policy) *Dispatcher {
 	return &Dispatcher{
-		webhooks: webhooks,
-		vault:    v,
-		log:      log,
-		client: &http.Client{
-			Timeout: 15 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-			Transport: &http.Transport{
-				DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-				TLSHandshakeTimeout: 5 * time.Second,
-				MaxIdleConnsPerHost: 2,
-			},
-		},
+		webhooks:    webhooks,
+		vault:       v,
+		log:         log,
+		policy:      policy,
+		client:      policy.HTTPClient(15 * time.Second),
 		maxAttempts: 6,
 		baseBackoff: 30 * time.Second,
 	}
@@ -133,6 +132,10 @@ func (d *Dispatcher) attempt(ctx context.Context, delivery *store.WebhookDeliver
 }
 
 func (d *Dispatcher) send(ctx context.Context, hook *store.Webhook, delivery *store.WebhookDelivery) (int, string, error) {
+	if err := d.policy.ValidateURL(hook.URL); err != nil {
+		return 0, "", fmt.Errorf("events: delivering to %s: %w", hook.Name, err)
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 

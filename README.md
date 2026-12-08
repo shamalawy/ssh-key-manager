@@ -355,7 +355,12 @@ file, for Docker and Kubernetes secrets.
 | `SKM_SESSION_TTL` | `12h` | Session lifetime |
 | `SKM_LOG_LEVEL` / `SKM_LOG_FORMAT` | `info` / `json` | Logging |
 | `SKM_TLS_CERT_FILE` / `_KEY_FILE` | — | Serve HTTPS directly |
+| `SKM_PUBLIC_URL` | `http://localhost:8080` | External origin URL; `https://` marks session cookies `Secure` behind a proxy |
+| `SKM_TRUSTED_PROXIES` | — | Comma-separated reverse-proxy IPs or CIDRs trusted for `X-Forwarded-For` and `X-Forwarded-Proto` |
+| `SKM_ALLOW_PRIVATE_OUTBOUND` | `false` | Allow webhooks and HTTP consumers to reach RFC 1918 / ULA private addresses (loopback and cloud metadata stay blocked) |
+| `SKM_OUTBOUND_ALLOW_CIDRS` | — | Comma-separated IPs or CIDRs explicitly permitted for webhooks and HTTP consumers |
 | `SKM_MIGRATE_ON_START` | `true` | Apply migrations at boot |
+| `SKM_HTTP_BIND` | `127.0.0.1` | Host interface Compose binds (not read by the binary) |
 | `SKM_HTTP_PORT` | `8090` | Host port Compose publishes (not read by the binary) |
 | `SKM_SCHEDULER_ENABLED` | `true` | Contend for the scheduler lock and run policies |
 | `SKM_WORKER_CONCURRENCY` | `10` | Jobs processed at once by this instance |

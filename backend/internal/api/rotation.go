@@ -265,6 +265,12 @@ func (s *Server) handleDeletePolicy(w http.ResponseWriter, r *http.Request) {
 
 // handlePreviewSchedule answers "when would this fire?" for the policy editor.
 func (s *Server) handlePreviewSchedule(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(permRotationRead); err != nil {
+		writeError(w, err)
+		return
+	}
+
 	expr := r.URL.Query().Get("expr")
 	if expr == "" {
 		writeError(w, badRequest("an expr query parameter is required"))

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/shamalawy/ssh-key-manager/backend/internal/audit"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/auth"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/authz"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/dbtest"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
@@ -183,10 +185,174 @@ func TestResetTOTPRefusesYourOwnAccount(t *testing.T) {
 	}
 }
 
+func TestEnrolTOTPDBGuardAndDisableRoundTrip(t *testing.T) {
+	h := newUserHarness(t)
+	ctx := t.Context()
+
+	created, err := h.svc.Create(ctx, h.admin, CreateUserRequest{
+		Username: "mfa-user", Password: "initial-long-password", Roles: []string{authz.RoleViewer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subj := h.subjectFor(t, created.ID)
+
+	secret, _, _, err := h.auth.EnrolTOTP(ctx, subj, "SKM")
+	if err != nil {
+		t.Fatalf("initial EnrolTOTP: %v", err)
+	}
+	code, err := auth.TOTPCode(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.auth.ConfirmTOTP(ctx, subj, code); err != nil {
+		t.Fatalf("ConfirmTOTP: %v", err)
+	}
+
+	// Re-enrolling while already enrolled must fail and preserve the existing secret.
+	if _, _, _, err := h.auth.EnrolTOTP(ctx, subj, "SKM"); !errors.Is(err, ErrTOTPAlreadyEnrolled) {
+		t.Fatalf("re-enrol err = %v, want ErrTOTPAlreadyEnrolled", err)
+	}
+	u, err := h.users.Get(ctx, store.DefaultTenantID, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !u.TOTPEnrolled || u.TOTPSecret != secret {
+		t.Fatalf("enrolment was overwritten: enrolled=%v secret=%q", u.TOTPEnrolled, u.TOTPSecret)
+	}
+
+	// Disabling with proof of possession allows enrolling again.
+	if err := h.auth.DisableTOTP(ctx, subj, code); err != nil {
+		t.Fatalf("DisableTOTP: %v", err)
+	}
+	if _, _, _, err := h.auth.EnrolTOTP(ctx, subj, "SKM"); err != nil {
+		t.Fatalf("EnrolTOTP after disable: %v", err)
+	}
+}
+
+func TestSetPasswordRevokesSessionsAndListRevokeSessions(t *testing.T) {
+	h := newUserHarness(t)
+	ctx := t.Context()
+
+	user1, err := h.svc.Create(ctx, h.admin, CreateUserRequest{
+		Username: "alice", Password: "alice-initial-password", Roles: []string{authz.RoleViewer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user2, err := h.svc.Create(ctx, h.admin, CreateUserRequest{
+		Username: "bob", Password: "bob-initial-password", Roles: []string{authz.RoleViewer},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sess1, err := h.auth.Login(ctx, store.DefaultTenantID, LoginRequest{
+		Username: "alice", Password: "alice-initial-password", IPAddress: "203.0.113.10", UserAgent: "browser-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess2, err := h.auth.Login(ctx, store.DefaultTenantID, LoginRequest{
+		Username: "alice", Password: "alice-initial-password", IPAddress: "203.0.113.20", UserAgent: "browser-2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobSess, err := h.auth.Login(ctx, store.DefaultTenantID, LoginRequest{
+		Username: "bob", Password: "bob-initial-password", IPAddress: "203.0.113.30", UserAgent: "bob-browser",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	subj1, err := h.auth.Authenticate(ctx, sess1.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobSubj, err := h.auth.Authenticate(ctx, bobSess.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ListSessions marks only the caller's session as Current.
+	aliceSessions, err := h.auth.ListSessions(ctx, subj1)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(aliceSessions) != 2 {
+		t.Fatalf("got %d sessions, want 2", len(aliceSessions))
+	}
+	currentCount := 0
+	var sess2ID uuid.UUID
+	for _, s := range aliceSessions {
+		if s.Current {
+			currentCount++
+			if s.ID != *subj1.SessionID {
+				t.Errorf("Current session ID = %s, want %s", s.ID, *subj1.SessionID)
+			}
+		} else {
+			sess2ID = s.ID
+		}
+	}
+	if currentCount != 1 {
+		t.Fatalf("currentCount = %d, want 1", currentCount)
+	}
+
+	// Cannot revoke another user's session.
+	if err := h.auth.RevokeSession(ctx, subj1, *bobSubj.SessionID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-user RevokeSession err = %v, want store.ErrNotFound", err)
+	}
+
+	// Self password change keeps current session valid and revokes sess2.
+	if err := h.svc.SetPassword(ctx, subj1, user1.ID, "alice-initial-password", "alice-new-password", false); err != nil {
+		t.Fatalf("self SetPassword: %v", err)
+	}
+	if _, err := h.auth.Authenticate(ctx, sess1.Token); err != nil {
+		t.Errorf("current session should remain valid after self password change: %v", err)
+	}
+	if _, err := h.auth.Authenticate(ctx, sess2.Token); !errors.Is(err, ErrSessionInvalid) {
+		t.Errorf("other session got %v, want ErrSessionInvalid", err)
+	}
+
+	// Open another session, then revoke it explicitly via RevokeSession.
+	sess3, err := h.auth.Login(ctx, store.DefaultTenantID, LoginRequest{
+		Username: "alice", Password: "alice-new-password", IPAddress: "203.0.113.40", UserAgent: "browser-3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subj3, err := h.auth.Authenticate(ctx, sess3.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.auth.RevokeSession(ctx, subj1, *subj3.SessionID); err != nil {
+		t.Fatalf("RevokeSession: %v", err)
+	}
+	if _, err := h.auth.Authenticate(ctx, sess3.Token); !errors.Is(err, ErrSessionInvalid) {
+		t.Errorf("revoked session got %v, want ErrSessionInvalid", err)
+	}
+
+	// Admin reset revokes ALL active sessions for the target user (including sess1).
+	if err := h.svc.SetPassword(ctx, h.admin, user1.ID, "", "alice-admin-reset-pw", true); err != nil {
+		t.Fatalf("admin SetPassword: %v", err)
+	}
+	if _, err := h.auth.Authenticate(ctx, sess1.Token); !errors.Is(err, ErrSessionInvalid) {
+		t.Errorf("session after admin reset got %v, want ErrSessionInvalid", err)
+	}
+
+	// Unrelated user session stays untouched.
+	if _, err := h.auth.Authenticate(ctx, bobSess.Token); err != nil {
+		t.Errorf("other user %s session should remain valid: %v", user2.Username, err)
+	}
+	_ = sess2ID
+}
+
 // ------------------------------------------------------------- harness ---
 
 type userHarness struct {
 	svc   *UserService
+	auth  *AuthService
 	users *store.Users
 	admin *authz.Subject
 }
@@ -202,8 +368,14 @@ func newUserHarness(t *testing.T) *userHarness {
 		t.Fatalf("seeding system roles: %v", err)
 	}
 
+	auditLog := audit.New(pool)
+	authSvc := NewAuthService(pool, users, auditLog, time.Hour)
+	svc := NewUserService(users, store.NewTokens(pool), auditLog)
+	svc.SetSessionRevoker(authSvc)
+
 	h := &userHarness{
-		svc:   NewUserService(users, store.NewTokens(pool), audit.New(pool)),
+		svc:   svc,
+		auth:  authSvc,
 		users: users,
 	}
 

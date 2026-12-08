@@ -219,6 +219,7 @@ export interface LoginResponse {
   permissions: string[];
   scopes?: string[];
   mfa_verified: boolean;
+  is_admin: boolean;
 }
 
 export interface ProbeResult {

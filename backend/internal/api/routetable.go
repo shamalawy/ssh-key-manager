@@ -58,7 +58,7 @@ func (s *Server) routes() []Route {
 				{Name: "password", Type: "string", Description: "Account password.", Required: true},
 				{Name: "totp_code", Type: "string", Description: "Six-digit code, or a recovery code."},
 			},
-			Return: "{token, expires_at, user, roles, permissions, mfa_verified}",
+			Return: "{token, expires_at, user, roles, permissions, scopes, mfa_verified, is_admin}",
 		},
 		{
 			Method: "POST", Path: "/api/v1/auth/logout", Handler: s.handleLogout,
@@ -80,7 +80,7 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/auth/totp/enrol", Handler: s.handleTOTPEnrol,
 			Tag: "Authentication", Summary: "Begin second-factor enrolment.",
-			Detail: "Returns the secret, an otpauth:// URI, a scannable QR code as a data: URI, and ten single-use recovery codes. Enrolment is not active until confirmed, so abandoning this call locks nobody out. The recovery codes are shown exactly once.",
+			Detail: "Returns the secret, an otpauth:// URI, a scannable QR code as a data: URI, and ten single-use recovery codes. Enrolment is not active until confirmed, so abandoning this call locks nobody out. Returns 409 if a second factor is already enrolled. The recovery codes are shown exactly once.",
 			Return: "{secret, uri, qr_code, recovery_codes}",
 		},
 		{
@@ -108,11 +108,22 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/auth/password", Handler: s.handleChangeOwnPassword,
 			Tag: "Authentication", Summary: "Change your own password.",
-			Detail: "Requires the current password. Administrators reset other accounts through the users endpoint instead.",
+			Detail: "Requires the current password. Revokes all other active sessions for your account while keeping the current session signed in. Administrators reset other accounts through the users endpoint instead.",
 			Body: []Field{
 				{Name: "current_password", Type: "string", Description: "The password in use now.", Required: true},
 				{Name: "password", Type: "string", Description: "The replacement, at least 12 characters.", Required: true},
 			},
+		},
+		{
+			Method: "GET", Path: "/api/v1/auth/sessions", Handler: s.handleListSessions,
+			Tag: "Authentication", Summary: "List your active sessions.",
+			Detail: "Returns active sessions for the signed-in account, marking the current session.",
+			Return: "{items: [{id, ip_address, user_agent, mfa_verified_at, created_at, expires_at, current}], total}",
+		},
+		{
+			Method: "DELETE", Path: "/api/v1/auth/sessions/{id}", Handler: s.handleRevokeSession,
+			Tag: "Authentication", Summary: "Revoke one of your active sessions.",
+			Detail: "Immediately invalidates the named session. Only sessions belonging to the signed-in account can be revoked.",
 		},
 		{
 			Method: "GET", Path: "/api/v1/users", Handler: s.handleListUsers,
@@ -161,7 +172,7 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/users/{id}/password", Handler: s.handleSetUserPassword,
 			Tag: "Users", Summary: "Set an account's password.",
-			Detail:     "An administrator does not supply the old password, which is the point of a reset; the account is flagged to change it at next sign-in. Changing your own password through this route does require the current one.",
+			Detail:     "An administrator does not supply the old password, which is the point of a reset; the account is flagged to change it at next sign-in and all of its active sessions are revoked. Changing your own password through this route requires the current one and revokes all other sessions.",
 			Permission: "user.write",
 			Body: []Field{
 				{Name: "password", Type: "string", Description: "The new password.", Required: true},

@@ -26,6 +26,7 @@ import (
 	"github.com/shamalawy/ssh-key-manager/backend/internal/db"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/events"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/jobs"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/vault"
@@ -120,23 +121,29 @@ func run() error {
 		return err
 	}
 
+	outboundPolicy := netguard.Policy{
+		AllowPrivate: cfg.AllowPrivateOutbound,
+		AllowedCIDRs: cfg.OutboundAllowCIDRs,
+	}
+
 	// The event bus fans out to the browser over SSE; the dispatcher turns the
 	// same events into signed webhook deliveries.
 	bus := events.NewBus(log)
-	dispatcher := events.NewDispatcher(webhookStore, v, log)
+	dispatcher := events.NewDispatcherWithPolicy(webhookStore, v, log, outboundPolicy)
 	publisher := events.NewPublisher(bus, log, dispatcher)
 
 	keySvc := service.NewKeyService(keyStore, v, auditLog)
 	authSvc := service.NewAuthService(pool, userStore, auditLog, cfg.SessionTTL)
 	authSvc.SetTokens(tokenStore)
 	userSvc := service.NewUserService(userStore, tokenStore, auditLog)
+	userSvc.SetSessionRevoker(authSvc)
 	deploySvc := service.NewDeployService(service.DeployServiceDeps{
 		Targets: targetStore, Keys: keyStore, Assignments: assignmentStore,
 		Snapshots: snapshotStore, Changesets: changesetStore, Credentials: credentialStore,
 		Registry: registry, Vault: v, KeyService: keySvc, Audit: auditLog, Logger: log,
 	})
 	consumerSvc := service.NewConsumerService(consumerStore, keyStore, keySvc,
-		consumers.NewRegistry(), auditLog, log).
+		consumers.NewRegistryWithPolicy(outboundPolicy), auditLog, log).
 		WithRemoteDelivery(targetStore, credentialStore, v)
 	rotationSvc := service.NewRotationService(service.RotationDeps{
 		Rotations: rotationStore, Keys: keyStore, Targets: targetStore,
@@ -210,6 +217,8 @@ func run() error {
 		Jobs: jobStore, Webhooks: webhookStore, Backups: backupStore,
 		Discovery: discoveryStore, Audit: auditLog, Vault: v, Registry: registry,
 		Events: publisher, Scheduler: scheduler, Log: log, Issuer: "SKM",
+		DB: pool, PublicURL: cfg.PublicURL, TrustedProxies: cfg.TrustedProxies,
+		OutboundPolicy: outboundPolicy,
 	}
 
 	if handler, err := staticHandler(log); err != nil {

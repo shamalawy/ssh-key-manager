@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/shamalawy/ssh-key-manager/backend/internal/connectors"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/events"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/jobs"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/vault"
@@ -46,6 +48,17 @@ type Server struct {
 	Events      *events.Publisher
 	Scheduler   *jobs.Scheduler
 	Log         *slog.Logger
+
+	// DB is pinged by /readyz to confirm database reachability.
+	DB interface{ Ping(context.Context) error }
+	// PublicURL is the external origin serving SKM (used to detect HTTPS
+	// termination behind reverse proxies).
+	PublicURL string
+	// TrustedProxies lists reverse-proxy IP addresses or CIDRs whose
+	// X-Forwarded-For and X-Forwarded-Proto headers are honoured.
+	TrustedProxies []netip.Prefix
+	// OutboundPolicy governs which addresses webhooks and HTTP consumers may dial.
+	OutboundPolicy netguard.Policy
 
 	// Issuer names this install in TOTP enrolment URIs.
 	Issuer string
@@ -243,7 +256,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			"status", rec.status,
 			"bytes", rec.bytes,
 			"duration", time.Since(start).Round(time.Millisecond),
-			"remote", clientIP(r))
+			"remote", s.clientIP(r))
 	})
 }
 
@@ -274,22 +287,98 @@ func (s *Server) spaHandler() http.Handler {
 	})
 }
 
-// clientIP extracts the caller's address for the audit trail.
-//
-// net.SplitHostPort is used rather than splitting on ":" because an IPv6
-// RemoteAddr looks like "[::1]:54321"; naive splitting yields "[", which is not
-// a valid inet value and fails the audit insert.
-func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		first, _, _ := strings.Cut(fwd, ",")
-		if ip := strings.TrimSpace(first); ip != "" {
-			return ip
+func remoteIP(remoteAddr string) string {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
+	}
+	return host
+}
+
+func (s *Server) isTrustedAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, pfx := range s.TrustedProxies {
+		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+			pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+		}
+		if pfx.Contains(addr) {
+			return true
 		}
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
+	return false
+}
+
+func (s *Server) isTrustedProxy(host string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
 	}
-	return r.RemoteAddr
+	return s.isTrustedAddr(addr)
+}
+
+// isSecureRequest reports whether the client reached SKM over HTTPS, either
+// directly (TLS on this server), via an https:// PublicURL, or via
+// X-Forwarded-Proto: https from a configured trusted proxy.
+func (s *Server) isSecureRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.PublicURL)), "https://") {
+		return true
+	}
+	if s.isTrustedProxy(remoteIP(r.RemoteAddr)) {
+		proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+		if strings.EqualFold(strings.TrimSpace(proto), "https") {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP extracts the caller's address for the audit trail.
+//
+// X-Forwarded-For is honoured only when the immediate TCP peer belongs to
+// TrustedProxies, walking right-to-left and stopping at the first untrusted
+// hop so clients cannot spoof addresses by prepending headers.
+// net.SplitHostPort handles IPv6 addresses like "[::1]:54321" safely for inet.
+func (s *Server) clientIP(r *http.Request) string {
+	peer := remoteIP(r.RemoteAddr)
+	if !s.isTrustedProxy(peer) {
+		return peer
+	}
+
+	fwd := r.Header.Get("X-Forwarded-For")
+	if fwd == "" {
+		return peer
+	}
+
+	parts := strings.Split(fwd, ",")
+	lastValid := ""
+	for i := len(parts) - 1; i >= 0; i-- {
+		raw := strings.TrimSpace(parts[i])
+		if raw == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			break
+		}
+		addr = addr.Unmap()
+		lastValid = addr.String()
+		if !s.isTrustedAddr(addr) {
+			return lastValid
+		}
+	}
+	if lastValid != "" {
+		return lastValid
+	}
+	return peer
 }
 
 // handleHealth reports that the process is alive.
@@ -299,16 +388,33 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // handleReady reports whether the server can actually serve traffic.
 //
-// A sealed vault is reported as not ready: the process is running, but it
-// cannot perform key operations, and a load balancer should know that.
+// Both PostgreSQL reachability and the vault seal are checked: an instance
+// without database connectivity or with a sealed vault is reported as 503 so
+// a load balancer stops routing traffic to it.
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
-	sealed := s.Vault.IsSealed()
-	status := http.StatusOK
-	if sealed {
-		status = http.StatusServiceUnavailable
+	dbOK := true
+	if s.DB != nil {
+		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.DB.Ping(pingCtx); err != nil {
+			dbOK = false
+		}
 	}
+
+	sealed := s.Vault != nil && s.Vault.IsSealed()
+	status := http.StatusOK
+	state := "ready"
+	if !dbOK {
+		status = http.StatusServiceUnavailable
+		state = "database_unavailable"
+	} else if sealed {
+		status = http.StatusServiceUnavailable
+		state = "sealed"
+	}
+
 	writeJSON(w, status, map[string]any{
-		"status":       map[bool]string{true: "sealed", false: "ready"}[sealed],
+		"status":       state,
 		"vault_sealed": sealed,
+		"database_ok":  dbOK,
 	})
 }

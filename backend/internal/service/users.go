@@ -35,17 +35,27 @@ const MinPasswordLength = 12
 // round trip.
 const TokenPrefix = "skmt_"
 
+// SessionRevoker revokes active sessions for an account after a credential change.
+type SessionRevoker interface {
+	RevokeUserSessions(ctx context.Context, userID uuid.UUID, exceptSessionID *uuid.UUID) (int64, error)
+}
+
 // UserService administers accounts, role bindings, and API tokens.
 type UserService struct {
 	users    *store.Users
 	tokens   *store.Tokens
 	auditLog *audit.Logger
+	sessions SessionRevoker
 }
 
 // NewUserService returns a UserService.
 func NewUserService(users *store.Users, tokens *store.Tokens, auditLog *audit.Logger) *UserService {
 	return &UserService{users: users, tokens: tokens, auditLog: auditLog}
 }
+
+// SetSessionRevoker attaches the session revoker used to invalidate other
+// active sessions when an account's password changes.
+func (s *UserService) SetSessionRevoker(r SessionRevoker) { s.sessions = r }
 
 // UserDetail is a user with their role names attached, which is what every
 // screen showing a user actually needs.
@@ -278,8 +288,21 @@ func (s *UserService) SetPassword(ctx context.Context, subject *authz.Subject, i
 		return err
 	}
 
+	var revoked int64
+	if s.sessions != nil {
+		var keep *uuid.UUID
+		if self {
+			keep = subject.SessionID
+		}
+		var err error
+		revoked, err = s.sessions.RevokeUserSessions(ctx, id, keep)
+		if err != nil {
+			return err
+		}
+	}
+
 	s.log(ctx, subject, audit.ActionUserUpdate, id, map[string]any{
-		"event": "password_reset", "username": user.Username, "self": self,
+		"event": "password_reset", "username": user.Username, "self": self, "sessions_revoked": revoked,
 	})
 	return nil
 }

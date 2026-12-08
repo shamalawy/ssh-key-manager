@@ -293,7 +293,7 @@ export class AccountSettings implements OnInit {
       next: () => {
         this.busy.set(false);
         this.passwords = { current: '', next: '', confirm: '' };
-        this.notice.set('Password changed. Other sessions keep working until they expire.');
+        this.notice.set('Password changed. All other sessions have been signed out.');
       },
       error: (err: Error) => { this.busy.set(false); this.error.set(err.message); },
     });

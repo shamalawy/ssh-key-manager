@@ -44,12 +44,32 @@ var (
 	// ErrPasswordChangeRequired is returned for every call except changing the
 	// password while an account is flagged must_change_password.
 	ErrPasswordChangeRequired = errors.New("the password must be changed before doing anything else")
+	// ErrTOTPAlreadyEnrolled is returned when attempting to start TOTP enrolment
+	// on an account that already has an active second factor.
+	ErrTOTPAlreadyEnrolled = errors.New("a second factor is already enrolled; disable it with a current code first")
 )
+
+type authUserStore interface {
+	GetByUsername(ctx context.Context, tenantID uuid.UUID, username string) (*store.User, error)
+	RecordFailedLogin(ctx context.Context, id uuid.UUID, threshold int, lockFor time.Duration) error
+	SetPassword(ctx context.Context, id uuid.UUID, hash string) error
+	SetRecoveryCodes(ctx context.Context, id uuid.UUID, recoveryCodes []string) error
+	RecordLogin(ctx context.Context, id uuid.UUID) error
+	LoadSubject(ctx context.Context, tenantID, userID uuid.UUID) (*authz.Subject, error)
+	RoleNamesFor(ctx context.Context, userID uuid.UUID) ([]string, error)
+	Get(ctx context.Context, tenantID, id uuid.UUID) (*store.User, error)
+	SetTOTP(ctx context.Context, id uuid.UUID, secret string, enrolled bool, recoveryCodes []string) error
+	List(ctx context.Context, tenantID uuid.UUID) ([]store.User, error)
+	EnsureSystemRoles(ctx context.Context, tenantID uuid.UUID) error
+	Create(ctx context.Context, u *store.User) (*store.User, error)
+	GetRoleByName(ctx context.Context, tenantID uuid.UUID, name string) (*store.Role, error)
+	GrantRole(ctx context.Context, userID, roleID uuid.UUID) error
+}
 
 // AuthService handles sign-in, sessions, and second factors.
 type AuthService struct {
 	pool   *db.Pool
-	users  *store.Users
+	users  authUserStore
 	tokens *store.Tokens
 	audit  *audit.Logger
 	ttl    time.Duration
@@ -60,7 +80,11 @@ func NewAuthService(pool *db.Pool, users *store.Users, auditLog *audit.Logger, s
 	if sessionTTL <= 0 {
 		sessionTTL = 12 * time.Hour
 	}
-	return &AuthService{pool: pool, users: users, audit: auditLog, ttl: sessionTTL}
+	var u authUserStore
+	if users != nil {
+		u = users
+	}
+	return &AuthService{pool: pool, users: u, audit: auditLog, ttl: sessionTTL}
 }
 
 // Session is an authenticated session as returned to the client.
@@ -70,7 +94,20 @@ type Session struct {
 	User        *store.User `json:"user"`
 	Roles       []string    `json:"roles"`
 	Permissions []string    `json:"permissions"`
+	Scopes      []string    `json:"scopes"`
 	MFAVerified bool        `json:"mfa_verified"`
+	IsAdmin     bool        `json:"is_admin"`
+}
+
+// SessionInfo describes an active browser/CLI session without exposing its token.
+type SessionInfo struct {
+	ID            uuid.UUID  `json:"id"`
+	IPAddress     string     `json:"ip_address,omitempty"`
+	UserAgent     string     `json:"user_agent,omitempty"`
+	MFAVerifiedAt *time.Time `json:"mfa_verified_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	Current       bool       `json:"current"`
 }
 
 // LoginRequest carries sign-in input.
@@ -182,13 +219,20 @@ func (s *AuthService) Login(ctx context.Context, tenantID uuid.UUID, req LoginRe
 	user.TOTPSecret = ""
 	user.RecoveryCodes = nil
 
+	scopes := subject.Scopes
+	if scopes == nil {
+		scopes = []string{}
+	}
+
 	return &Session{
 		Token:       token,
 		ExpiresAt:   session,
 		User:        user,
 		Roles:       roles,
 		Permissions: subject.Permissions(),
+		Scopes:      scopes,
 		MFAVerified: mfaVerified,
+		IsAdmin:     subject.IsAdmin(),
 	}, nil
 }
 
@@ -270,6 +314,8 @@ func (s *AuthService) Authenticate(ctx context.Context, token string) (*authz.Su
 	if err != nil {
 		return nil, err
 	}
+	sid := sessionID
+	subject.SessionID = &sid
 	if mfaVerified != nil {
 		subject.MFAVerifiedAt = *mfaVerified
 	}
@@ -313,14 +359,112 @@ func (s *AuthService) Logout(ctx context.Context, subject *authz.Subject, token 
 	return nil
 }
 
+// ListSessions returns active, non-revoked sessions for the signed-in user.
+func (s *AuthService) ListSessions(ctx context.Context, subject *authz.Subject) ([]SessionInfo, error) {
+	if subject == nil {
+		return nil, ErrSessionInvalid
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, COALESCE(host(ip_address), ''), user_agent, mfa_verified_at, created_at, expires_at
+		FROM sessions
+		WHERE user_id = $1
+		  AND revoked_at IS NULL
+		  AND expires_at > now()
+		ORDER BY created_at DESC`,
+		subject.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("service: listing sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []SessionInfo
+	for rows.Next() {
+		var info SessionInfo
+		if err := rows.Scan(&info.ID, &info.IPAddress, &info.UserAgent,
+			&info.MFAVerifiedAt, &info.CreatedAt, &info.ExpiresAt); err != nil {
+			return nil, fmt.Errorf("service: scanning session: %w", err)
+		}
+		info.Current = subject.SessionID != nil && info.ID == *subject.SessionID
+		out = append(out, info)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("service: iterating sessions: %w", err)
+	}
+	return out, nil
+}
+
+// RevokeSession immediately invalidates one active session belonging to subject.
+func (s *AuthService) RevokeSession(ctx context.Context, subject *authz.Subject, sessionID uuid.UUID) error {
+	if subject == nil {
+		return ErrSessionInvalid
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE sessions
+		SET revoked_at = now()
+		WHERE id = $1
+		  AND user_id = $2
+		  AND revoked_at IS NULL`,
+		sessionID, subject.UserID)
+	if err != nil {
+		return fmt.Errorf("service: revoking session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: session %s", store.ErrNotFound, sessionID)
+	}
+
+	s.logEvent(ctx, subject, audit.ActionLogout, audit.OutcomeSuccess,
+		map[string]any{"event": "session_revoked", "session_id": sessionID.String()})
+	return nil
+}
+
+// RevokeUserSessions revokes active sessions for userID, optionally sparing
+// exceptSessionID (used on self-service password change so the active browser
+// session stays logged in while all other sessions are terminated).
+func (s *AuthService) RevokeUserSessions(ctx context.Context, userID uuid.UUID, exceptSessionID *uuid.UUID) (int64, error) {
+	var (
+		tag interface{ RowsAffected() int64 }
+		err error
+	)
+	if exceptSessionID != nil && *exceptSessionID != uuid.Nil {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE sessions
+			SET revoked_at = now()
+			WHERE user_id = $1
+			  AND id <> $2
+			  AND revoked_at IS NULL
+			  AND expires_at > now()`,
+			userID, *exceptSessionID)
+	} else {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE sessions
+			SET revoked_at = now()
+			WHERE user_id = $1
+			  AND revoked_at IS NULL
+			  AND expires_at > now()`,
+			userID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("service: revoking user sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // EnrolTOTP generates a secret and recovery codes for a user.
 //
 // The secret is stored but not marked enrolled until the user proves they can
 // generate a code from it, so a failed enrolment cannot lock them out.
+// Re-enrolling while a second factor is already active is refused so a live
+// session cannot replace or disarm an enrolled factor without proof of
+// possession.
 func (s *AuthService) EnrolTOTP(ctx context.Context, subject *authz.Subject, issuer string) (secret, uri string, recoveryCodes []string, err error) {
 	user, err := s.users.Get(ctx, subject.TenantID, subject.UserID)
 	if err != nil {
 		return "", "", nil, err
+	}
+	if user.TOTPEnrolled {
+		return "", "", nil, ErrTOTPAlreadyEnrolled
 	}
 
 	secret, err = auth.GenerateTOTPSecret()
@@ -344,6 +488,9 @@ func (s *AuthService) ConfirmTOTP(ctx context.Context, subject *authz.Subject, c
 	user, err := s.users.Get(ctx, subject.TenantID, subject.UserID)
 	if err != nil {
 		return err
+	}
+	if user.TOTPEnrolled {
+		return ErrTOTPAlreadyEnrolled
 	}
 	if user.TOTPSecret == "" {
 		return fmt.Errorf("service: no enrolment is in progress")
@@ -470,6 +617,9 @@ func (s *AuthService) auditLogin(ctx context.Context, tenantID uuid.UUID, userID
 }
 
 func (s *AuthService) logEvent(ctx context.Context, subject *authz.Subject, action string, outcome audit.Outcome, detail map[string]any) {
+	if s.audit == nil {
+		return
+	}
 	_, _ = s.audit.Log(ctx, audit.Event{
 		TenantID:  subject.TenantID,
 		ActorType: audit.ActorUser,

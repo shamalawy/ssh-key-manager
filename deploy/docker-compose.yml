@@ -60,9 +60,9 @@ services:
     ports:
       # host:container. The container side is fixed at 8080 because that is
       # what SKM_LISTEN_ADDR above binds — change one and you must change the
-      # other. Only the host side is meant to be tuned: 8080 is a busy default,
-      # so it is 8090 here. Override per-run with SKM_HTTP_PORT.
-      - "0.0.0.0:${SKM_HTTP_PORT:-8090}:8080"
+      # other. Bind loopback by default so SKM is not exposed directly on LAN or
+      # public interfaces without a TLS proxy; set SKM_HTTP_BIND=0.0.0.0 to publish.
+      - "${SKM_HTTP_BIND:-127.0.0.1}:${SKM_HTTP_PORT:-8090}:8080"
     networks:
       - skm_net
     # The image has no shell, so the healthcheck is the binary itself.

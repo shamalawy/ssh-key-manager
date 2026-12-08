@@ -21,6 +21,7 @@ import (
 	"github.com/shamalawy/ssh-key-manager/backend/internal/backup"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/connectors"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/consumers"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/vault"
@@ -70,6 +71,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status, code, message = http.StatusUnauthorized, "mfa_required", err.Error()
 	case errors.Is(err, service.ErrAccountLocked):
 		status, code, message = http.StatusTooManyRequests, "account_locked", err.Error()
+	case errors.Is(err, service.ErrTOTPAlreadyEnrolled):
+		status, code, message = http.StatusConflict, "totp_already_enrolled", err.Error()
 	case errors.Is(err, store.ErrNotFound):
 		status, code, message = http.StatusNotFound, "not_found", err.Error()
 	case errors.Is(err, store.ErrConflict):
@@ -109,6 +112,8 @@ func writeError(w http.ResponseWriter, err error) {
 		status, code, message = http.StatusUnprocessableEntity, "delivery_failed", err.Error()
 	case errors.Is(err, consumers.ErrConfig), errors.Is(err, consumers.ErrUnsupported):
 		status, code, message = http.StatusBadRequest, "invalid_consumer", err.Error()
+	case errors.Is(err, netguard.ErrBlocked):
+		status, code, message = http.StatusBadRequest, "blocked_address", err.Error()
 	case errors.Is(err, errBadRequest):
 		status, code = http.StatusBadRequest, "bad_request"
 		// Strip the sentinel prefix so the client sees only the explanation.

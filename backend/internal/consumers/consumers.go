@@ -20,12 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 )
 
 var (
@@ -83,12 +84,19 @@ type Sink interface {
 // Registry maps consumer kinds to sinks.
 type Registry struct{ sinks map[string]Sink }
 
-// NewRegistry returns a registry with the built-in sinks.
+// NewRegistry returns a registry with the built-in sinks using the strict
+// default outbound network policy.
 func NewRegistry() *Registry {
+	return NewRegistryWithPolicy(netguard.Policy{})
+}
+
+// NewRegistryWithPolicy returns a registry whose HTTP sinks enforce policy on
+// every outbound connection.
+func NewRegistryWithPolicy(policy netguard.Policy) *Registry {
 	r := &Registry{sinks: map[string]Sink{}}
 	for _, s := range []Sink{
-		&FileDrop{}, &WebhookSink{client: defaultClient()},
-		&VaultKV{client: defaultClient()}, &KubernetesSecret{client: defaultClient()},
+		&FileDrop{}, &WebhookSink{client: defaultClient(policy)},
+		&VaultKV{client: defaultClient(policy)}, &KubernetesSecret{client: defaultClient(policy)},
 		&EnvExport{}, &SSHFile{},
 	} {
 		r.sinks[s.Kind()] = s
@@ -114,14 +122,8 @@ func (r *Registry) Kinds() []string {
 	return out
 }
 
-func defaultClient() *http.Client {
-	return &http.Client{
-		Timeout: 20 * time.Second,
-		Transport: &http.Transport{
-			DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-			TLSHandshakeTimeout: 5 * time.Second,
-		},
-	}
+func defaultClient(policy netguard.Policy) *http.Client {
+	return policy.HTTPClient(20 * time.Second)
 }
 
 // ---------------------------------------------------------------- file drop ---

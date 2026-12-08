@@ -1,21 +1,28 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
-import { HttpInterceptorFn } from '@angular/common/http';
-import { tap } from 'rxjs/operators';
-import { Observable } from 'rxjs';
+import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
+import { catchError, tap } from 'rxjs/operators';
+import { Observable, throwError } from 'rxjs';
 
 import { Api } from './api';
 import type { Identity, LoginResponse } from './models';
 
-/** Where the bearer token is kept between reloads. */
-const TOKEN_KEY = 'skm.token';
+/** Legacy localStorage key removed when switching strictly to HttpOnly cookies. */
+const LEGACY_TOKEN_KEY = 'skm.token';
+
+function clearLegacyToken(): void {
+  try {
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+  } catch {
+    // Ignore storage access errors in locked-down browser contexts.
+  }
+}
 
 /**
  * Auth holds the signed-in identity.
  *
- * The token is mirrored into localStorage so a reload does not sign the user
- * out; the server also sets an HttpOnly cookie, and either is accepted. The
- * cookie is the safer of the two and is what the browser actually uses.
+ * Authentication relies exclusively on the HttpOnly session cookie managed by
+ * the server (`skm_session`). No token is written to or read from Web Storage.
  */
 @Injectable({ providedIn: 'root' })
 export class Auth {
@@ -36,21 +43,17 @@ export class Auth {
     return this.identity()?.permissions.includes(permission) ?? false;
   }
 
-  get token(): string | null {
-    return localStorage.getItem(TOKEN_KEY);
-  }
-
   login(username: string, password: string, totpCode?: string): Observable<LoginResponse> {
     return this.api.login(username, password, totpCode).pipe(
       tap((res) => {
-        localStorage.setItem(TOKEN_KEY, res.token);
+        clearLegacyToken();
         this.identity.set({
           user: res.user,
           roles: res.roles,
           permissions: res.permissions,
           scopes: res.scopes ?? [],
           mfa_verified: res.mfa_verified,
-          is_admin: res.permissions.length > 40,
+          is_admin: res.is_admin,
         });
       }),
     );
@@ -64,17 +67,28 @@ export class Auth {
   }
 
   /**
-   * restore re-establishes the session on page load.
+   * restore re-establishes the session on page load via the HttpOnly cookie.
    *
-   * It resolves rather than rejects on failure: a stale token should land the
-   * user on the sign-in page, not on an error.
+   * It resolves rather than rejects on failure: an absent or stale cookie
+   * leaves the user unauthenticated so the route guard lands them on `/login`.
    */
   restore(): Promise<void> {
-    if (!this.token) {
-      return Promise.resolve();
-    }
+    clearLegacyToken();
     this.loading.set(true);
-    return this.reload().finally(() => this.loading.set(false));
+    return new Promise((resolve) => {
+      this.api.me().subscribe({
+        next: (identity) => {
+          this.identity.set(normalise(identity));
+          this.loading.set(false);
+          resolve();
+        },
+        error: () => {
+          this.identity.set(null);
+          this.loading.set(false);
+          resolve();
+        },
+      });
+    });
   }
 
   /**
@@ -83,9 +97,6 @@ export class Auth {
    * A failed read clears the session rather than rejecting.
    */
   reload(): Promise<void> {
-    if (!this.token) {
-      return Promise.resolve();
-    }
     return new Promise((resolve) => {
       this.api.me().subscribe({
         next: (identity) => {
@@ -102,18 +113,32 @@ export class Auth {
 
   /** refresh re-reads the identity, picking up a step-up or a new enrolment. */
   refresh(): void {
-    if (!this.token) return;
-    this.api.me().subscribe({ next: (identity) => this.identity.set(normalise(identity)) });
+    this.api.me().subscribe({
+      next: (identity) => this.identity.set(normalise(identity)),
+    });
+  }
+
+  /**
+   * expireSession clears client state and routes to `/login` when an
+   * authenticated API call returns 401 (expired or revoked session).
+   */
+  expireSession(): void {
+    if (!this.isAuthenticated()) {
+      return;
+    }
+    this.clear();
   }
 
   private clear(): void {
-    localStorage.removeItem(TOKEN_KEY);
+    clearLegacyToken();
     this.identity.set(null);
-    void this.router.navigate(['/login']);
+    if (this.router.url !== '/login') {
+      void this.router.navigate(['/login']);
+    }
   }
 }
 
-/** normalise smooths over the one shape difference between /auth/me and login. */
+/** normalise smooths over shape differences from /auth/me. */
 function normalise(identity: Identity): Identity {
   return { ...identity, scopes: identity.scopes ?? [] };
 }
@@ -144,11 +169,22 @@ export const passwordGuard: CanActivateFn = () => {
   return true;
 };
 
-/** authInterceptor attaches the bearer token to every API request. */
+/**
+ * authInterceptor redirects expired/revoked sessions to `/login` on 401
+ * responses while leaving wrong-password and MFA prompts to the caller.
+ */
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (!token || !req.url.startsWith('/api/')) {
-    return next(req);
-  }
-  return next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }));
+  const auth = inject(Auth);
+  return next(req).pipe(
+    catchError((err: unknown) => {
+      if (err instanceof HttpErrorResponse && err.status === 401 && req.url.startsWith('/api/')) {
+        const code = (err.error as { code?: string } | null)?.code;
+        const isLogin = req.url === '/api/v1/auth/login';
+        if (!isLogin && code !== 'invalid_credentials' && code !== 'mfa_required') {
+          auth.expireSession();
+        }
+      }
+      return throwError(() => err);
+    }),
+  );
 };

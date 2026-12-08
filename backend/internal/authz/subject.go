@@ -31,6 +31,9 @@ type Subject struct {
 	// Set when the request authenticated with an API token rather than a
 	// session, so token-only restrictions can be applied.
 	TokenID *uuid.UUID
+	// SessionID identifies the live session row when authenticated via a
+	// session token or cookie. Nil for API tokens.
+	SessionID *uuid.UUID
 
 	// Scopes restricts the subject to resources carrying at least one of these
 	// tags. Empty means unrestricted.

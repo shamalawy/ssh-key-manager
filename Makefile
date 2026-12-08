@@ -159,8 +159,11 @@ secrets: ## Generate the local secrets docker-compose expects
 	@echo "secrets written to $(DEPLOY)/secrets/ (git-ignored, directory mode 700)"
 	@echo "  admin password: $$(cat $(DEPLOY)/secrets/bootstrap_password)"
 
-# Override when 8090 is taken: `SKM_HTTP_PORT=8081 make up`
+# Override when 8090 is taken or when publishing beyond localhost:
+# `SKM_HTTP_BIND=0.0.0.0 SKM_HTTP_PORT=8081 make up`
+SKM_HTTP_BIND ?= 127.0.0.1
 SKM_HTTP_PORT ?= 8090
+export SKM_HTTP_BIND
 export SKM_HTTP_PORT
 
 .PHONY: up

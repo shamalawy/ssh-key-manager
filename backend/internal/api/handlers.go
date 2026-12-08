@@ -32,7 +32,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username:  req.Username,
 		Password:  req.Password,
 		TOTPCode:  req.TOTPCode,
-		IPAddress: clientIP(r),
+		IPAddress: s.clientIP(r),
 		UserAgent: r.UserAgent(),
 	})
 	if err != nil {
@@ -47,7 +47,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    session.Token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   r.TLS != nil,
+		Secure:   s.isSecureRequest(r),
 		SameSite: http.SameSiteStrictMode,
 		Expires:  session.ExpiresAt,
 	})
@@ -55,14 +55,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, session)
 }
 
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "skm_session",
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.isSecureRequest(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+}
+
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if err := s.Auth.Logout(r.Context(), subjectFrom(r.Context()), tokenFrom(r.Context())); err != nil {
 		writeError(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: "skm_session", Value: "", Path: "/", HttpOnly: true, MaxAge: -1,
-	})
+	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "signed out"})
 }
 
@@ -148,6 +158,32 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "enrolled"})
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Auth.ListSessions(r.Context(), subjectFrom(r.Context()))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+}
+
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	subject := subjectFrom(r.Context())
+	if err := s.Auth.RevokeSession(r.Context(), subject, id); err != nil {
+		writeError(w, err)
+		return
+	}
+	if subject.SessionID != nil && *subject.SessionID == id {
+		s.clearSessionCookie(w, r)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ------------------------------------------------------------------- keys ---
@@ -1012,7 +1048,7 @@ func (s *Server) auditSimple(r *http.Request, subject *authz.Subject, action, re
 		ResourceID:   resourceID,
 		ResourceName: resourceName,
 		Detail:       detail,
-		IPAddress:    clientIP(r),
+		IPAddress:    s.clientIP(r),
 		UserAgent:    r.UserAgent(),
 	})
 }

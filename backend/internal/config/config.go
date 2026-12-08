@@ -8,6 +8,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -17,13 +18,14 @@ import (
 // Config is the fully resolved runtime configuration.
 type Config struct {
 	// Server
-	ListenAddr   string
-	PublicURL    string
-	TLSCertFile  string
-	TLSKeyFile   string
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	IdleTimeout  time.Duration
+	ListenAddr     string
+	PublicURL      string
+	TrustedProxies []netip.Prefix
+	TLSCertFile    string
+	TLSKeyFile     string
+	ReadTimeout    time.Duration
+	WriteTimeout   time.Duration
+	IdleTimeout    time.Duration
 
 	// Database
 	DatabaseURL    string
@@ -70,44 +72,47 @@ type Config struct {
 	LogFormat string // "json" or "text"
 
 	// Behaviour
-	DefaultSoakPeriod time.Duration
-	DevMode           bool
+	DefaultSoakPeriod    time.Duration
+	DevMode              bool
+	AllowPrivateOutbound bool
+	OutboundAllowCIDRs   []netip.Prefix
 }
 
 // Load resolves configuration from the environment, applying defaults and
 // validating anything that would fail later at an inconvenient moment.
 func Load() (*Config, error) {
 	c := &Config{
-		ListenAddr:        env("SKM_LISTEN_ADDR", ":8080"),
-		PublicURL:         env("SKM_PUBLIC_URL", "http://localhost:8080"),
-		TLSCertFile:       env("SKM_TLS_CERT_FILE", ""),
-		TLSKeyFile:        env("SKM_TLS_KEY_FILE", ""),
-		ReadTimeout:       envDuration("SKM_READ_TIMEOUT", 30*time.Second),
-		WriteTimeout:      envDuration("SKM_WRITE_TIMEOUT", 60*time.Second),
-		IdleTimeout:       envDuration("SKM_IDLE_TIMEOUT", 120*time.Second),
-		DBMaxConns:        int32(envInt("SKM_DB_MAX_CONNS", 20)),
-		DBMinConns:        int32(envInt("SKM_DB_MIN_CONNS", 2)),
-		DBConnLifetime:    envDuration("SKM_DB_CONN_LIFETIME", time.Hour),
-		MigrateOnStart:    envBool("SKM_MIGRATE_ON_START", true),
-		KeyRetention:      envDuration("SKM_KEY_RETENTION", 90*24*time.Hour),
-		SealOnStart:       envBool("SKM_SEAL_ON_START", false),
-		SessionTTL:        envDuration("SKM_SESSION_TTL", 12*time.Hour),
-		RefreshTTL:        envDuration("SKM_REFRESH_TTL", 30*24*time.Hour),
-		BootstrapUser:     env("SKM_BOOTSTRAP_USER", ""),
-		Argon2Time:        uint32(envInt("SKM_ARGON2_TIME", 3)),
-		Argon2Memory:      uint32(envInt("SKM_ARGON2_MEMORY_KIB", 64*1024)),
-		Argon2Threads:     uint8(envInt("SKM_ARGON2_THREADS", 4)),
-		WorkerConcurrency: envInt("SKM_WORKER_CONCURRENCY", 10),
-		SchedulerEnabled:  envBool("SKM_SCHEDULER_ENABLED", true),
-		JobPollInterval:   envDuration("SKM_JOB_POLL_INTERVAL", 2*time.Second),
-		LogFormat:         env("SKM_LOG_FORMAT", "json"),
-		DefaultSoakPeriod: envDuration("SKM_DEFAULT_SOAK_PERIOD", 24*time.Hour),
-		DevMode:           envBool("SKM_DEV_MODE", false),
-		BackupDir:         env("SKM_BACKUP_DIR", "/var/lib/skm/backups"),
-		ExecConnectorDirs: envList("SKM_EXEC_DIRS"),
-		ReconcileInterval: envDuration("SKM_RECONCILE_INTERVAL", time.Hour),
-		ExpiryWarning:     envDuration("SKM_EXPIRY_WARNING", 14*24*time.Hour),
-		JobRetention:      envDuration("SKM_JOB_RETENTION", 14*24*time.Hour),
+		ListenAddr:           env("SKM_LISTEN_ADDR", ":8080"),
+		PublicURL:            env("SKM_PUBLIC_URL", "http://localhost:8080"),
+		TLSCertFile:          env("SKM_TLS_CERT_FILE", ""),
+		TLSKeyFile:           env("SKM_TLS_KEY_FILE", ""),
+		ReadTimeout:          envDuration("SKM_READ_TIMEOUT", 30*time.Second),
+		WriteTimeout:         envDuration("SKM_WRITE_TIMEOUT", 60*time.Second),
+		IdleTimeout:          envDuration("SKM_IDLE_TIMEOUT", 120*time.Second),
+		DBMaxConns:           int32(envInt("SKM_DB_MAX_CONNS", 20)),
+		DBMinConns:           int32(envInt("SKM_DB_MIN_CONNS", 2)),
+		DBConnLifetime:       envDuration("SKM_DB_CONN_LIFETIME", time.Hour),
+		MigrateOnStart:       envBool("SKM_MIGRATE_ON_START", true),
+		KeyRetention:         envDuration("SKM_KEY_RETENTION", 90*24*time.Hour),
+		SealOnStart:          envBool("SKM_SEAL_ON_START", false),
+		SessionTTL:           envDuration("SKM_SESSION_TTL", 12*time.Hour),
+		RefreshTTL:           envDuration("SKM_REFRESH_TTL", 30*24*time.Hour),
+		BootstrapUser:        env("SKM_BOOTSTRAP_USER", ""),
+		Argon2Time:           uint32(envInt("SKM_ARGON2_TIME", 3)),
+		Argon2Memory:         uint32(envInt("SKM_ARGON2_MEMORY_KIB", 64*1024)),
+		Argon2Threads:        uint8(envInt("SKM_ARGON2_THREADS", 4)),
+		WorkerConcurrency:    envInt("SKM_WORKER_CONCURRENCY", 10),
+		SchedulerEnabled:     envBool("SKM_SCHEDULER_ENABLED", true),
+		JobPollInterval:      envDuration("SKM_JOB_POLL_INTERVAL", 2*time.Second),
+		LogFormat:            env("SKM_LOG_FORMAT", "json"),
+		DefaultSoakPeriod:    envDuration("SKM_DEFAULT_SOAK_PERIOD", 24*time.Hour),
+		DevMode:              envBool("SKM_DEV_MODE", false),
+		AllowPrivateOutbound: envBool("SKM_ALLOW_PRIVATE_OUTBOUND", false),
+		BackupDir:            env("SKM_BACKUP_DIR", "/var/lib/skm/backups"),
+		ExecConnectorDirs:    envList("SKM_EXEC_DIRS"),
+		ReconcileInterval:    envDuration("SKM_RECONCILE_INTERVAL", time.Hour),
+		ExpiryWarning:        envDuration("SKM_EXPIRY_WARNING", 14*24*time.Hour),
+		JobRetention:         envDuration("SKM_JOB_RETENTION", 14*24*time.Hour),
 	}
 
 	var err error
@@ -141,6 +146,13 @@ func Load() (*Config, error) {
 	}
 
 	if c.LogLevel, err = parseLevel(env("SKM_LOG_LEVEL", "info")); err != nil {
+		return nil, err
+	}
+
+	if c.TrustedProxies, err = parseCIDRList("SKM_TRUSTED_PROXIES"); err != nil {
+		return nil, err
+	}
+	if c.OutboundAllowCIDRs, err = parseCIDRList("SKM_OUTBOUND_ALLOW_CIDRS"); err != nil {
 		return nil, err
 	}
 
@@ -260,4 +272,41 @@ func envList(key string) []string {
 		}
 	}
 	return out
+}
+
+// parseCIDRList reads a comma-separated list of IP addresses or CIDR ranges.
+// Bare IP addresses are normalised to single-host prefixes so callers only
+// ever evaluate netip.Prefix slices.
+func parseCIDRList(envKey string) ([]netip.Prefix, error) {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return nil, nil
+	}
+
+	var out []netip.Prefix
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			pfx, err := netip.ParsePrefix(item)
+			if err != nil {
+				return nil, fmt.Errorf("config: %s contains invalid CIDR %q: %w", envKey, item, err)
+			}
+			if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("config: %s contains invalid IP address %q: %w", envKey, item, err)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }

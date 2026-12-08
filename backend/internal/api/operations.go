@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/shamalawy/ssh-key-manager/backend/internal/authz"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/events"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/netguard"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 )
@@ -492,6 +494,14 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" || req.URL == "" {
 		writeError(w, badRequest("a webhook needs a name and a url"))
+		return
+	}
+	if err := s.OutboundPolicy.ValidateURL(req.URL); err != nil {
+		if errors.Is(err, netguard.ErrBlocked) {
+			writeError(w, err)
+		} else {
+			writeError(w, badRequest("%v", err))
+		}
 		return
 	}
 
