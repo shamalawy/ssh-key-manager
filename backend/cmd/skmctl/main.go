@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,6 +118,13 @@ func saveToken(token string) error {
 }
 
 func main() {
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func newRootCmd() *cobra.Command {
 	var (
 		serverURL string
 		asJSON    bool
@@ -143,6 +151,9 @@ func main() {
 		logoutCmd(newClientFn),
 		keysCmd(newClientFn, &asJSON),
 		targetsCmd(newClientFn, &asJSON),
+		credentialsCmd(newClientFn, &asJSON),
+		clientsCmd(newClientFn, &asJSON),
+		webhooksCmd(newClientFn, &asJSON),
 		deployCmd(newClientFn, &asJSON),
 		rotateCmd(newClientFn, &asJSON),
 		reconcileCmd(newClientFn, &asJSON),
@@ -154,10 +165,7 @@ func main() {
 		tokensCmd(newClientFn, &asJSON),
 	)
 
-	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
+	return root
 }
 
 // healthCmd backs the container health check, so the image needs no curl.
@@ -366,7 +374,95 @@ func keysCmd(newClientFn func() *client, asJSON *bool) *cobra.Command {
 	importKey.Flags().StringVar(&importPassphrase, "passphrase", "", "passphrase, if the key is encrypted")
 	importKey.Flags().StringSliceVar(&importTags, "tag", nil, "tags (repeatable)")
 
-	cmd.AddCommand(list, create, importKey, reveal)
+	var (
+		editName        string
+		editDescription string
+		editTags        []string
+		editExpiresAt   string
+		clearExpiry     bool
+	)
+	edit := &cobra.Command{
+		Use:   "edit <key-id>",
+		Short: "Rename, retag, or update expiry on a key",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if editExpiresAt != "" && clearExpiry {
+				return errors.New("--expires-at and --clear-expiry cannot be used together")
+			}
+			body := map[string]any{}
+			if cmd.Flags().Changed("name") {
+				body["name"] = editName
+			}
+			if cmd.Flags().Changed("description") {
+				body["description"] = editDescription
+			}
+			if cmd.Flags().Changed("tag") {
+				body["tags"] = editTags
+			}
+			if clearExpiry {
+				body["expires_at"] = nil
+			} else if cmd.Flags().Changed("expires-at") {
+				body["expires_at"] = editExpiresAt
+			}
+			if len(body) == 0 {
+				return errors.New("nothing to update; specify --name, --description, --tag, --expires-at, or --clear-expiry")
+			}
+
+			var key map[string]any
+			if err := newClientFn().do(http.MethodPatch, "/api/v1/keys/"+url.PathEscape(args[0]), body, &key); err != nil {
+				return err
+			}
+			if *asJSON {
+				return writeJSONOut(cmd.OutOrStdout(), key)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "updated %v (%v)\n", key["name"], key["id"])
+			return nil
+		},
+	}
+	edit.Flags().StringVar(&editName, "name", "", "replacement name")
+	edit.Flags().StringVar(&editDescription, "description", "", "replacement description")
+	edit.Flags().StringSliceVar(&editTags, "tag", nil, "replace tag set (repeatable)")
+	edit.Flags().StringVar(&editExpiresAt, "expires-at", "", "RFC 3339 expiry timestamp")
+	edit.Flags().BoolVar(&clearExpiry, "clear-expiry", false, "remove any expiry date")
+
+	var (
+		revokeCompromised bool
+		revokeReason      string
+	)
+	revoke := &cobra.Command{
+		Use:   "revoke <key-id>",
+		Short: "Mark a key as revoked or compromised",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var key map[string]any
+			if err := newClientFn().do(http.MethodPost, "/api/v1/keys/"+url.PathEscape(args[0])+"/revoke",
+				map[string]any{"compromised": revokeCompromised, "reason": revokeReason}, &key); err != nil {
+				return err
+			}
+			if *asJSON {
+				return writeJSONOut(cmd.OutOrStdout(), key)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "key %v status is now %v\n", key["name"], key["status"])
+			return nil
+		},
+	}
+	revoke.Flags().BoolVar(&revokeCompromised, "compromised", false, "mark as compromised rather than merely revoked")
+	revoke.Flags().StringVar(&revokeReason, "reason", "", "reason recorded in the audit log")
+
+	remove := &cobra.Command{
+		Use:   "delete <key-id>",
+		Short: "Delete a key and shred its encrypted private half",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := newClientFn().do(http.MethodDelete, "/api/v1/keys/"+url.PathEscape(args[0]), nil, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "deleted")
+			return nil
+		},
+	}
+
+	cmd.AddCommand(list, create, importKey, edit, revoke, remove, reveal)
 	return cmd
 }
 
@@ -399,14 +495,199 @@ func targetsCmd(newClientFn func() *client, asJSON *bool) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var out map[string]any
-			if err := newClientFn().do(http.MethodPost, "/api/v1/targets/"+args[0]+"/probe", nil, &out); err != nil {
+			if err := newClientFn().do(http.MethodPost, "/api/v1/targets/"+url.PathEscape(args[0])+"/probe", nil, &out); err != nil {
 				return err
 			}
-			return printJSON(out)
+			return writeJSONOut(cmd.OutOrStdout(), out)
 		},
 	}
 
-	cmd.AddCommand(list, probe)
+	var (
+		addAddr       string
+		addKind       string
+		addConnector  string
+		addPort       int
+		addCredential string
+		addTags       []string
+		addCanary     bool
+		addConfigJSON string
+	)
+	add := &cobra.Command{
+		Use:   "add <name>",
+		Short: "Register a server target",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if addAddr == "" {
+				return errors.New("--address is required")
+			}
+			body := map[string]any{
+				"name":      args[0],
+				"address":   addAddr,
+				"kind":      addKind,
+				"tags":      addTags,
+				"is_canary": addCanary,
+			}
+			if addConnector != "" {
+				body["connector"] = addConnector
+			}
+			if cmd.Flags().Changed("port") {
+				body["port"] = addPort
+			}
+			if addCredential != "" {
+				body["credential_id"] = addCredential
+			}
+			if addConfigJSON != "" {
+				cfg, err := parseJSONObject(addConfigJSON, "")
+				if err != nil {
+					return fmt.Errorf("--config: %w", err)
+				}
+				body["config"] = cfg
+			}
+
+			var target map[string]any
+			if err := newClientFn().do(http.MethodPost, "/api/v1/targets", body, &target); err != nil {
+				return err
+			}
+			if *asJSON {
+				return writeJSONOut(cmd.OutOrStdout(), target)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created %v (%v)\n", target["name"], target["id"])
+			return nil
+		},
+	}
+	add.Flags().StringVar(&addAddr, "address", "", "hostname or IP address (required)")
+	add.Flags().StringVar(&addKind, "kind", "linux", "target kind (linux, netdev, git, exec)")
+	add.Flags().StringVar(&addConnector, "connector", "", "connector name (defaults to --kind)")
+	add.Flags().IntVar(&addPort, "port", 0, "port override")
+	add.Flags().StringVar(&addCredential, "credential", "", "credential ID for connecting")
+	add.Flags().StringSliceVar(&addTags, "tag", nil, "tags (repeatable)")
+	add.Flags().BoolVar(&addCanary, "canary", false, "mark as canary for first-wave rotations")
+	add.Flags().StringVar(&addConfigJSON, "config", "", "connector config as a JSON object")
+
+	var (
+		tEditName        string
+		tEditAddr        string
+		tEditPort        int
+		tEditKind        string
+		tEditConnector   string
+		tEditCredential  string
+		tClearCredential bool
+		tEditTags        []string
+		tEnable          bool
+		tDisable         bool
+		tCanary          bool
+		tNoCanary        bool
+		tReconcileMode   string
+		tClearHostKeyPin bool
+		tEditConfigJSON  string
+	)
+	edit := &cobra.Command{
+		Use:   "edit <target-id>",
+		Short: "Update a server target",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if tEnable && tDisable {
+				return errors.New("--enable and --disable cannot be used together")
+			}
+			if tCanary && tNoCanary {
+				return errors.New("--canary and --no-canary cannot be used together")
+			}
+			if tEditCredential != "" && tClearCredential {
+				return errors.New("--credential and --clear-credential cannot be used together")
+			}
+
+			body := map[string]any{}
+			if cmd.Flags().Changed("name") {
+				body["name"] = tEditName
+			}
+			if cmd.Flags().Changed("address") {
+				body["address"] = tEditAddr
+			}
+			if cmd.Flags().Changed("port") {
+				body["port"] = tEditPort
+			}
+			if cmd.Flags().Changed("kind") {
+				body["kind"] = tEditKind
+			}
+			if cmd.Flags().Changed("connector") {
+				body["connector"] = tEditConnector
+			}
+			if tClearCredential {
+				body["clear_credential"] = true
+			} else if cmd.Flags().Changed("credential") {
+				body["credential_id"] = tEditCredential
+			}
+			if cmd.Flags().Changed("tag") {
+				body["tags"] = tEditTags
+			}
+			if tEnable {
+				body["enabled"] = true
+			} else if tDisable {
+				body["enabled"] = false
+			}
+			if tCanary {
+				body["is_canary"] = true
+			} else if tNoCanary {
+				body["is_canary"] = false
+			}
+			if cmd.Flags().Changed("reconcile-mode") {
+				body["reconcile_mode"] = tReconcileMode
+			}
+			if tClearHostKeyPin {
+				body["clear_host_key_pin"] = true
+			}
+			if cmd.Flags().Changed("config") {
+				cfg, err := parseJSONObject(tEditConfigJSON, "")
+				if err != nil {
+					return fmt.Errorf("--config: %w", err)
+				}
+				body["config"] = cfg
+			}
+			if len(body) == 0 {
+				return errors.New("nothing to update; specify at least one flag")
+			}
+
+			var target map[string]any
+			if err := newClientFn().do(http.MethodPatch, "/api/v1/targets/"+url.PathEscape(args[0]), body, &target); err != nil {
+				return err
+			}
+			if *asJSON {
+				return writeJSONOut(cmd.OutOrStdout(), target)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "updated %v (%v)\n", target["name"], target["id"])
+			return nil
+		},
+	}
+	edit.Flags().StringVar(&tEditName, "name", "", "replacement name")
+	edit.Flags().StringVar(&tEditAddr, "address", "", "replacement address")
+	edit.Flags().IntVar(&tEditPort, "port", 0, "replacement port")
+	edit.Flags().StringVar(&tEditKind, "kind", "", "replacement kind")
+	edit.Flags().StringVar(&tEditConnector, "connector", "", "replacement connector")
+	edit.Flags().StringVar(&tEditCredential, "credential", "", "bind credential ID")
+	edit.Flags().BoolVar(&tClearCredential, "clear-credential", false, "unbind credential")
+	edit.Flags().StringSliceVar(&tEditTags, "tag", nil, "replace tag set (repeatable)")
+	edit.Flags().BoolVar(&tEnable, "enable", false, "enable target for automation")
+	edit.Flags().BoolVar(&tDisable, "disable", false, "disable target")
+	edit.Flags().BoolVar(&tCanary, "canary", false, "mark as canary")
+	edit.Flags().BoolVar(&tNoCanary, "no-canary", false, "unmark as canary")
+	edit.Flags().StringVar(&tReconcileMode, "reconcile-mode", "", "report_only, auto_heal, or disabled")
+	edit.Flags().BoolVar(&tClearHostKeyPin, "clear-host-key-pin", false, "clear the pinned SSH host key")
+	edit.Flags().StringVar(&tEditConfigJSON, "config", "", "replacement connector config JSON object")
+
+	remove := &cobra.Command{
+		Use:   "delete <target-id>",
+		Short: "Delete a server target record",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := newClientFn().do(http.MethodDelete, "/api/v1/targets/"+url.PathEscape(args[0]), nil, nil); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "deleted")
+			return nil
+		},
+	}
+
+	cmd.AddCommand(list, add, edit, remove, probe, targetLoginsCmd(newClientFn, asJSON))
 	return cmd
 }
 
@@ -572,15 +853,23 @@ func vaultCmd(newClientFn func() *client, asJSON *bool) *cobra.Command {
 }
 
 func printJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
+	return writeJSONOut(os.Stdout, v)
+}
+
+func writeJSONOut(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }
 
 // printTable renders rows as aligned columns.
 func printTable(rows []map[string]any, fields, headers []string) {
+	writeTableOut(os.Stdout, rows, fields, headers)
+}
+
+func writeTableOut(w io.Writer, rows []map[string]any, fields, headers []string) {
 	if len(rows) == 0 {
-		fmt.Println("(none)")
+		fmt.Fprintln(w, "(none)")
 		return
 	}
 
@@ -602,15 +891,15 @@ func printTable(rows []map[string]any, fields, headers []string) {
 	}
 
 	for i, h := range headers {
-		fmt.Printf("%-*s  ", widths[i], h)
+		fmt.Fprintf(w, "%-*s  ", widths[i], h)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 
 	for _, row := range cells {
 		for i, cell := range row {
-			fmt.Printf("%-*s  ", widths[i], cell)
+			fmt.Fprintf(w, "%-*s  ", widths[i], cell)
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 }
 

@@ -52,6 +52,10 @@ frontend: ## Build the Angular app into the Go embed directory
 test: ## Run unit tests only (no Docker required)
 	cd $(BACKEND) && go test -race -short ./...
 
+.PHONY: test-frontend
+test-frontend: ## Run Angular unit tests
+	cd $(FRONTEND) && npm test
+
 .PHONY: test-integration
 test-integration: test-up ## Run every test against real Postgres and sshd
 	cd $(BACKEND) && SKM_TEST_DATABASE_URL="$(TEST_DB)" \
