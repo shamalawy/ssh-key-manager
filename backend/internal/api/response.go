@@ -102,6 +102,8 @@ func writeError(w http.ResponseWriter, err error) {
 		// so is the whole point. The message deliberately does not distinguish
 		// a wrong passphrase from a corrupt archive, because AES-GCM cannot.
 		status, code, message = http.StatusBadRequest, "wrong_passphrase", err.Error()
+	case errors.Is(err, service.ErrInvalidBackupPath):
+		status, code, message = http.StatusBadRequest, "invalid_backup_path", err.Error()
 	case errors.Is(err, backup.ErrNotAnArchive):
 		status, code, message = http.StatusBadRequest, "not_an_archive", err.Error()
 	case errors.Is(err, backup.ErrUnsupportedVersion):

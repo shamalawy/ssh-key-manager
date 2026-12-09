@@ -49,6 +49,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		States:   queryList(r, "state"),
 		Types:    queryList(r, "type"),
 		Limit:    queryInt(r, "limit", 100),
+		Offset:   max(0, queryInt(r, "offset", 0)),
 	}
 	if v := r.URL.Query().Get("rotation_id"); v != "" {
 		id, err := uuid.Parse(v)
@@ -64,7 +65,12 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+	total, err := s.Jobs.Count(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapList(items, total))
 }
 
 func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +142,17 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if s.Events != nil && s.Events.Bus() != nil {
+		s.Events.Bus().Publish(events.Event{
+			ID:           uuid.New(),
+			Type:         "job.updated",
+			TenantID:     subject.TenantID,
+			ResourceType: "job",
+			ResourceID:   &id,
+			Data:         map[string]any{"state": store.JobCancelled},
+			OccurredAt:   time.Now().UTC(),
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": id})
 }
 
@@ -156,6 +173,18 @@ func (s *Server) handleRetryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditSimple(r, subject, audit.ActionJobRetry, "job", &job.ID, job.Type, nil)
+	if s.Events != nil && s.Events.Bus() != nil {
+		s.Events.Bus().Publish(events.Event{
+			ID:           uuid.New(),
+			Type:         "job.updated",
+			TenantID:     subject.TenantID,
+			ResourceType: "job",
+			ResourceID:   &job.ID,
+			ResourceName: job.Type,
+			Data:         map[string]any{"state": job.State},
+			OccurredAt:   time.Now().UTC(),
+		})
+	}
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -206,6 +235,7 @@ func (s *Server) handleListDiscovered(w http.ResponseWriter, r *http.Request) {
 	filter := store.DiscoveryFilter{
 		States: queryList(r, "state"),
 		Limit:  queryInt(r, "limit", 200),
+		Offset: max(0, queryInt(r, "offset", 0)),
 	}
 	if v := r.URL.Query().Get("target_id"); v != "" {
 		id, err := uuid.Parse(v)
@@ -221,7 +251,12 @@ func (s *Server) handleListDiscovered(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+	total, err := s.Reconcile.CountDiscovered(r.Context(), subject, filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapList(items, total))
 }
 
 func (s *Server) handleAdoptKey(w http.ResponseWriter, r *http.Request) {

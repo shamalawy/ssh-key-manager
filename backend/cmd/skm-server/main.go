@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/shamalawy/ssh-key-manager/backend/internal/api"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/audit"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/config"
@@ -195,6 +197,25 @@ func run() error {
 		MaxBackoff:   30 * time.Minute,
 	}, log)
 	worker.RegisterHandlers(runner)
+	runner.SetEventHook(func(ctx context.Context, tenantID uuid.UUID, evType string, j *store.Job) {
+		if evType == events.TypeJobFailed {
+			publisher.Emit(ctx, tenantID, events.TypeJobFailed, "job", &j.ID, j.Type, map[string]any{
+				"state": j.State,
+				"error": j.LastError,
+			})
+			return
+		}
+		bus.Publish(events.Event{
+			ID:           uuid.New(),
+			Type:         evType,
+			TenantID:     tenantID,
+			ResourceType: "job",
+			ResourceID:   &j.ID,
+			ResourceName: j.Type,
+			Data:         map[string]any{"state": j.State},
+			OccurredAt:   time.Now().UTC(),
+		})
+	})
 	runner.Start(ctx)
 	defer runner.Stop()
 

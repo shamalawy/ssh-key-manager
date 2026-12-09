@@ -112,6 +112,7 @@ type DiscoveryFilter struct {
 	States   []string
 	TargetID *uuid.UUID
 	Limit    int
+	Offset   int
 }
 
 // List returns the inventory, most recently seen first.
@@ -122,8 +123,12 @@ func (s *Discovery) List(ctx context.Context, f DiscoveryFilter) ([]DiscoveredKe
 	if f.Limit <= 0 || f.Limit > 1000 {
 		f.Limit = 200
 	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
 
-	args := []any{f.TenantID, nullableStrings(f.States), f.TargetID, f.Limit}
+	args := []any{f.TenantID, nullableStrings(f.States), f.TargetID, f.Limit, offset}
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.id, d.tenant_id, d.target_id, d.principal_id, d.fingerprint_sha256,
 			d.public_key, d.algorithm, d.comment, d.options, d.state, d.adopted_key_id,
@@ -134,7 +139,7 @@ func (s *Discovery) List(ctx context.Context, f DiscoveryFilter) ([]DiscoveredKe
 		WHERE d.tenant_id = $1
 			AND ($2::text[] IS NULL OR d.state = ANY($2))
 			AND ($3::uuid IS NULL OR d.target_id = $3)
-		ORDER BY d.last_seen_at DESC LIMIT $4`, args...)
+		ORDER BY d.last_seen_at DESC LIMIT $4 OFFSET $5`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: listing discovered keys: %w", err)
 	}
@@ -152,6 +157,25 @@ func (s *Discovery) List(ctx context.Context, f DiscoveryFilter) ([]DiscoveredKe
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// Count returns how many discovered keys match a DiscoveryFilter, for pagination totals.
+func (s *Discovery) Count(ctx context.Context, f DiscoveryFilter) (int, error) {
+	if f.TenantID == uuid.Nil {
+		f.TenantID = DefaultTenantID
+	}
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM discovered_keys d
+		WHERE d.tenant_id = $1
+			AND ($2::text[] IS NULL OR d.state = ANY($2))
+			AND ($3::uuid IS NULL OR d.target_id = $3)`,
+		f.TenantID, nullableStrings(f.States), f.TargetID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("store: counting discovered keys: %w", err)
+	}
+	return n, nil
 }
 
 // Get returns one discovered key.

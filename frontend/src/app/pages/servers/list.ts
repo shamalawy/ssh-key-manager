@@ -12,12 +12,13 @@ import { Alerts } from '../../shared/alerts';
 import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
+import { Pager } from '../../shared/pager';
 import { StepUp } from '../../shared/stepup';
 import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Principal, Snapshot, Target } from '../../core/models';
 
 @Component({
   selector: 'skm-server-list',
-  imports: [FormsModule, DatePipe, Alerts, Modal, StepUp],
+  imports: [FormsModule, DatePipe, Alerts, Modal, Pager, StepUp],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .toolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
@@ -70,7 +71,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
         <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
       }
       <span class="spacer"></span>
-      <span class="muted small">{{ targets().length }} server(s)</span>
+      <span class="muted small">{{ total() }} server(s)</span>
     </div>
 
     <div class="card">
@@ -128,6 +129,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
             </tbody>
           </table>
         </div>
+        <skm-pager [total]="total()" [limit]="pageSize" [offset]="offset()" (offsetChange)="onPageChange($event)" />
       }
     </div>
 
@@ -628,6 +630,9 @@ export class ServerListPage implements OnInit {
   private listSub?: Subscription;
 
   protected readonly targets = signal<Target[]>([]);
+  protected readonly pageSize = 25;
+  protected readonly offset = signal(0);
+  protected readonly total = signal(0);
   protected readonly credentials = signal<Credential[]>([]);
   protected readonly connectors = signal<string[]>(['linux']);
   protected readonly principals = signal<Principal[]>([]);
@@ -684,13 +689,17 @@ export class ServerListPage implements OnInit {
   ngOnInit(): void {
     this.searchChanged
       .pipe(debounceTime(250), takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.reload());
+      .subscribe(() => {
+        this.offset.set(0);
+        this.reload();
+      });
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((params) => {
         const h = params.get('health') ?? '';
         this.healthFilter.set(['healthy', 'degraded', 'unreachable', 'unknown'].includes(h) ? h : '');
+        this.offset.set(0);
         this.reload();
       });
 
@@ -717,17 +726,26 @@ export class ServerListPage implements OnInit {
 
   protected onHealthChange(value: string): void {
     this.healthFilter.set(value);
+    this.offset.set(0);
     this.reload();
   }
 
   protected clearFilters(): void {
     this.search.set('');
     this.healthFilter.set('');
+    this.offset.set(0);
+    this.reload();
+  }
+
+  protected onPageChange(nextOffset: number): void {
+    this.offset.set(nextOffset);
     this.reload();
   }
 
   protected reload(): void {
     if (!this.auth.can('target.read')) {
+      this.targets.set([]);
+      this.total.set(0);
       this.loading.set(false);
       return;
     }
@@ -736,10 +754,17 @@ export class ServerListPage implements OnInit {
     this.listSub = this.api.listTargets({
       q: this.search().trim() || undefined,
       health: this.healthFilter() || undefined,
+      limit: this.pageSize,
+      offset: this.offset(),
     }).subscribe({
       next: (r) => {
         this.targets.set(r.items);
+        this.total.set(r.total);
         this.loading.set(false);
+        if (r.items.length === 0 && this.offset() > 0 && r.total > 0) {
+          this.offset.set(Math.max(0, this.offset() - this.pageSize));
+          this.reload();
+        }
       },
       error: (err: Error) => {
         this.error.set(err.message);

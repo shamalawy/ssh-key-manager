@@ -1,8 +1,9 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnDestroy, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
+import { debounceTime, filter } from 'rxjs/operators';
 
 import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
@@ -10,6 +11,7 @@ import { Live } from '../../core/live';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
+import { Pager } from '../../shared/pager';
 import type { Consumer, ManagedKey, Rotation, RotationPolicy, RotationState, RotationTarget } from '../../core/models';
 
 /** States in which a rotation is still doing something. */
@@ -56,7 +58,7 @@ function phaseOf(state: RotationState): Phase {
 
 @Component({
   selector: 'skm-rotation',
-  imports: [Alerts, DatePipe, FormsModule, Modal],
+  imports: [Alerts, DatePipe, FormsModule, Modal, Pager],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .state { font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px;
@@ -245,6 +247,7 @@ function phaseOf(state: RotationState): Phase {
             </tbody>
           </table>
         </div>
+        <skm-pager [total]="rotTotal()" [limit]="rotLimit" [offset]="rotOffset()" (offsetChange)="onRotPageChange($event)" />
       } @else {
         <div class="empty">No rotations yet.</div>
       }
@@ -484,6 +487,9 @@ export class RotationPage implements OnInit, OnDestroy {
 
   protected readonly tab = signal<'rotations' | 'schedules'>('rotations');
   protected readonly rotations = signal<Rotation[]>([]);
+  protected readonly rotLimit = 25;
+  protected readonly rotOffset = signal(0);
+  protected readonly rotTotal = signal(0);
   protected readonly policies = signal<RotationPolicy[]>([]);
   protected readonly keys = signal<ManagedKey[]>([]);
   protected readonly targets = signal<RotationTarget[]>([]);
@@ -569,6 +575,20 @@ export class RotationPage implements OnInit, OnDestroy {
 
   private detach?: () => void;
   private poller?: ReturnType<typeof setInterval>;
+  private initialized = false;
+  private wasLiveConnected = false;
+
+  constructor() {
+    effect(() => {
+      const liveUp = this.live.connected();
+      const hasRunning = this.rotations().some((r) => IN_FLIGHT.has(r.state));
+      if (liveUp && !this.wasLiveConnected && this.initialized) {
+        untracked(() => this.refreshRotations());
+      }
+      this.wasLiveConnected = liveUp;
+      this.syncPoller(hasRunning && !liveUp);
+    });
+  }
 
   ngOnInit(): void {
     this.route.queryParamMap
@@ -584,19 +604,33 @@ export class RotationPage implements OnInit, OnDestroy {
       });
 
     this.detach = this.live.attach();
-    if (this.auth.can('target.read')) {
-      this.api.connectors().subscribe({
+    this.live.events$
+      .pipe(
+        filter((ev) =>
+          ev.type.startsWith('rotation.') ||
+          ev.type === 'key.created' ||
+          ev.type === 'key.revoked' ||
+          ev.type === 'job.updated'),
+        debounceTime(300),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((ev) => {
+        this.refreshRotations();
+        if (ev.type === 'key.created' || ev.type === 'key.revoked') {
+          this.api.listKeys().subscribe({ next: (res) => this.keys.set(res.items) });
+        }
+      });
+
+    if (this.auth.can('key.read')) {
+      this.api.keyAlgorithms().subscribe({
         next: (r) => {
           if (r.algorithms.length) this.algorithms.set(r.algorithms);
         },
         error: () => { /* keep built-in algorithm fallback */ },
       });
     }
+    this.initialized = true;
     this.refresh();
-
-    // The stream tells us something changed; the poll is the safety net for a
-    // dropped connection, which is why it is slow rather than absent.
-    this.poller = setInterval(() => this.refresh(), 5000);
   }
 
   ngOnDestroy(): void {
@@ -604,10 +638,37 @@ export class RotationPage implements OnInit, OnDestroy {
     if (this.poller) clearInterval(this.poller);
   }
 
+  private syncPoller(active: boolean): void {
+    if (active && !this.poller) {
+      this.poller = setInterval(() => this.refreshRotations(), 5000);
+    } else if (!active && this.poller) {
+      clearInterval(this.poller);
+      this.poller = undefined;
+    }
+  }
+
+  protected onRotPageChange(nextOffset: number): void {
+    this.rotOffset.set(nextOffset);
+    this.refreshRotations();
+  }
+
   protected refresh(): void {
-    this.api.listRotations().subscribe({
+    this.refreshRotations();
+    this.api.listKeys().subscribe({ next: (res) => this.keys.set(res.items) });
+    this.api.listPolicies().subscribe({ next: (res) => this.policies.set(res.items) });
+  }
+
+  protected refreshRotations(): void {
+    const prevSelected = this.selected();
+    this.api.listRotations({ limit: this.rotLimit, offset: this.rotOffset() }).subscribe({
       next: (res) => {
         this.rotations.set(res.items);
+        this.rotTotal.set(res.total);
+        if (res.items.length === 0 && this.rotOffset() > 0 && res.total > 0) {
+          this.rotOffset.set(Math.max(0, this.rotOffset() - this.rotLimit));
+          this.refreshRotations();
+          return;
+        }
         const current = this.selected();
         if (current) {
           const updated = res.items.find((r) => r.id === current.id);
@@ -616,11 +677,10 @@ export class RotationPage implements OnInit, OnDestroy {
       },
       error: (err: Error) => this.error.set(err.message),
     });
-    this.api.listKeys().subscribe({ next: (res) => this.keys.set(res.items) });
-    this.api.listPolicies().subscribe({ next: (res) => this.policies.set(res.items) });
 
-    const current = this.selected();
-    if (current) this.loadTargets(current.id);
+    if (prevSelected && IN_FLIGHT.has(prevSelected.state)) {
+      this.loadTargets(prevSelected.id);
+    }
   }
 
   protected select(r: Rotation): void {

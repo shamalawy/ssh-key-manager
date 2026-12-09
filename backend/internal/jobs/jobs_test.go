@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/shamalawy/ssh-key-manager/backend/internal/dbtest"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 )
@@ -433,4 +435,36 @@ func TestAFailingTaskDoesNotBlockTheRest(t *testing.T) {
 	go sched.Run(ctx)
 
 	waitFor(t, "the task after the failing one to run", func() bool { return laterRuns.Load() > 0 })
+}
+
+func TestRunnerEventHookFiresOnFailure(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	jobStore := store.NewJobs(pool)
+	runner := NewRunner(jobStore, fastOptions(), quiet())
+
+	var sawFailed, sawUpdated atomic.Bool
+	runner.SetEventHook(func(_ context.Context, _ uuid.UUID, evType string, j *store.Job) {
+		if evType == "job.failed" && j.State == store.JobDead {
+			sawFailed.Store(true)
+		}
+		if evType == "job.updated" {
+			sawUpdated.Store(true)
+		}
+	})
+	runner.Register("fail.now", func(context.Context, *store.Job, *JobLogger) (any, error) {
+		return nil, Permanent(errors.New("permanent boom"))
+	})
+
+	runner.Start(ctx)
+	defer runner.Stop()
+
+	if _, err := jobStore.Enqueue(ctx, &store.Job{Type: "fail.now"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "event hook to observe job.failed and job.updated", func() bool {
+		return sawFailed.Load() && sawUpdated.Load()
+	})
 }

@@ -275,7 +275,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                 <label>
                   <span class="label">Vault token</span>
                   <input type="password" autocomplete="off" [ngModel]="consumerDraft().vaultToken" (ngModelChange)="updateDraft({ vaultToken: $event })" name="c-vtok"
-                         [placeholder]="editingClient() ? 'Leave blank to keep existing token' : 'hvs.…'" />
+                         [placeholder]="editingClient()?.has_secret ? 'Leave blank to keep existing token' : 'hvs.…'" />
                 </label>
                 <label>
                   <span class="label">Private key field (optional)</span>
@@ -316,7 +316,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                 <label>
                   <span class="label">Service account token</span>
                   <input type="password" autocomplete="off" [ngModel]="consumerDraft().k8sToken" (ngModelChange)="updateDraft({ k8sToken: $event })" name="c-ktok"
-                         [placeholder]="editingClient() ? 'Leave blank to keep existing token' : 'eyJ…'" />
+                         [placeholder]="editingClient()?.has_secret ? 'Leave blank to keep existing token' : 'eyJ…'" />
                 </label>
                 <label>
                   <span class="label">Private key field (optional)</span>
@@ -346,7 +346,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
               <label>
                 <span class="label">Bearer token (optional)</span>
                 <input type="password" autocomplete="off" [ngModel]="consumerDraft().webhookToken" (ngModelChange)="updateDraft({ webhookToken: $event })" name="c-whtok"
-                       [placeholder]="editingClient() ? 'Leave blank to keep existing token' : 'Optional Authorization bearer token'" />
+                       [placeholder]="editingClient()?.has_secret ? 'Leave blank to keep existing token' : 'Optional Authorization bearer token'" />
               </label>
               <label class="checkbox" style="margin: 0;">
                 <input type="checkbox" [ngModel]="consumerDraft().allowInsecure" (ngModelChange)="updateDraft({ allowInsecure: $event })" name="c-whinsecure" />
@@ -656,7 +656,7 @@ export class ClientsPage implements OnInit {
         config['address'] = d.vaultAddress.trim();
         config['mount'] = d.vaultMount.trim() || 'secret';
         config['path'] = d.vaultPath.trim();
-        config['token'] = d.vaultToken;
+        if (d.vaultToken.trim()) config['token'] = d.vaultToken;
         if (d.privateKeyField.trim()) config['private_key_field'] = d.privateKeyField.trim();
         if (d.publicKeyField.trim()) config['public_key_field'] = d.publicKeyField.trim();
         if (d.allowInsecure) config['allow_insecure'] = true;
@@ -665,7 +665,7 @@ export class ClientsPage implements OnInit {
         config['api_server'] = d.k8sApiServer.trim();
         config['namespace'] = d.k8sNamespace.trim() || 'default';
         config['secret_name'] = d.k8sSecretName.trim();
-        config['token'] = d.k8sToken;
+        if (d.k8sToken.trim()) config['token'] = d.k8sToken;
         if (d.privateKeyField.trim()) config['private_key_field'] = d.privateKeyField.trim();
         if (d.publicKeyField.trim()) config['public_key_field'] = d.publicKeyField.trim();
         if (d.allowInsecure) config['allow_insecure'] = true;

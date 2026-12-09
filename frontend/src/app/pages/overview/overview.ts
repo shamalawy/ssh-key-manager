@@ -1,9 +1,12 @@
-import { ChangeDetectionStrategy, Component, inject, signal, OnInit, computed } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
+import { debounceTime } from 'rxjs/operators';
 
 import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
+import { Live } from '../../core/live';
 import { Alerts } from '../../shared/alerts';
 import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '../../core/models';
 
@@ -232,9 +235,13 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
     }
   `,
 })
-export class OverviewPage implements OnInit {
+export class OverviewPage implements OnInit, OnDestroy {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  private readonly live = inject(Live);
+  private readonly destroyRef = inject(DestroyRef);
+
+  private detach?: () => void;
 
   protected readonly stats = signal<Stats | null>(null);
   protected readonly vault = signal<VaultStatus | null>(null);
@@ -264,25 +271,40 @@ export class OverviewPage implements OnInit {
     this.loadHideChecklistFlag();
 
     if (this.auth.can('key.read')) {
-      this.api.dashboard().subscribe({
-        next: (s) => this.stats.set(s),
-        error: (err: Error) => this.error.set(err.message),
-      });
+      this.detach = this.live.attach();
+      this.live.events$
+        .pipe(debounceTime(500), takeUntilDestroyed(this.destroyRef))
+        .subscribe(() => this.loadLive());
     }
+
+    this.loadLive();
     // A sealed vault or a missing permission should not blank the page, so
     // these are best-effort.
     if (this.auth.can('vault.status')) {
       this.api.vaultStatus().subscribe({ next: (v) => this.vault.set(v), error: () => {} });
     }
+  }
+
+  ngOnDestroy(): void {
+    this.detach?.();
+  }
+
+  private loadLive(): void {
+    if (this.auth.can('key.read')) {
+      this.api.dashboard().subscribe({
+        next: (s) => this.stats.set(s),
+        error: (err: Error) => this.error.set(err.message),
+      });
+      if (this.showChecklist()) {
+        this.api.listAssignments().subscribe({
+          next: (r) => this.assignments.set(r.items),
+          error: () => {},
+        });
+      }
+    }
     if (this.auth.can('audit.read')) {
       this.api.listAudit({ limit: 12 }).subscribe({
         next: (r) => this.recent.set(r.items),
-        error: () => {},
-      });
-    }
-    if (this.auth.can('key.read')) {
-      this.api.listAssignments().subscribe({
-        next: (r) => this.assignments.set(r.items),
         error: () => {},
       });
     }

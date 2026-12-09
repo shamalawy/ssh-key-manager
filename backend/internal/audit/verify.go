@@ -110,31 +110,18 @@ type Filter struct {
 	Since        time.Time
 	Until        time.Time
 	Limit        int
+	Offset       int
 	BeforeSeq    int64 // keyset pagination: return events older than this
 }
 
-// Query returns audit records newest-first, for the GUI and CSV export.
-//
-// It uses keyset pagination on seq rather than OFFSET: audit logs grow without
-// bound and OFFSET degrades linearly, whereas seq is the primary key and stays
-// fast at any depth.
-func (l *Logger) Query(ctx context.Context, f Filter) ([]Record, error) {
-	if f.TenantID == uuid.Nil {
-		f.TenantID = DefaultTenantID
-	}
-	if f.Limit <= 0 || f.Limit > 1000 {
-		f.Limit = 100
+func auditFilterWhere(f Filter, includeBeforeSeq bool) (string, []any) {
+	tenantID := f.TenantID
+	if tenantID == uuid.Nil {
+		tenantID = DefaultTenantID
 	}
 
-	// host() renders inet as text: pgx decodes inet into netip types, and the
-	// hash is computed over the textual form anyway.
-	q := `SELECT seq, id, actor_type, actor_id, actor_name,
-	             action, resource_type, resource_id, resource_name,
-	             outcome, detail, host(ip_address), user_agent, session_id,
-	             prev_hash, hash, occurred_at
-	      FROM audit_events
-	      WHERE tenant_id = $1`
-	args := []any{f.TenantID}
+	q := ` WHERE tenant_id = $1`
+	args := []any{tenantID}
 
 	add := func(clause string, val any) {
 		args = append(args, val)
@@ -165,12 +152,38 @@ func (l *Logger) Query(ctx context.Context, f Filter) ([]Record, error) {
 	if !f.Until.IsZero() {
 		add(" AND occurred_at <= $%d", f.Until)
 	}
-	if f.BeforeSeq > 0 {
+	if includeBeforeSeq && f.BeforeSeq > 0 {
 		add(" AND seq < $%d", f.BeforeSeq)
 	}
+	return q, args
+}
 
+// Query returns audit records newest-first, for the GUI and CSV export.
+//
+// It prefers keyset pagination on seq when BeforeSeq is set, and also supports
+// bounded offset pagination for table pages.
+func (l *Logger) Query(ctx context.Context, f Filter) ([]Record, error) {
+	if f.TenantID == uuid.Nil {
+		f.TenantID = DefaultTenantID
+	}
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 100
+	}
+
+	where, args := auditFilterWhere(f, true)
+
+	// host() renders inet as text: pgx decodes inet into netip types, and the
+	// hash is computed over the textual form anyway.
 	args = append(args, f.Limit)
-	q += fmt.Sprintf(" ORDER BY seq DESC LIMIT $%d", len(args))
+	q := `SELECT seq, id, actor_type, actor_id, actor_name,
+	             action, resource_type, resource_id, resource_name,
+	             outcome, detail, host(ip_address), user_agent, session_id,
+	             prev_hash, hash, occurred_at
+	      FROM audit_events` + where + fmt.Sprintf(" ORDER BY seq DESC LIMIT $%d", len(args))
+	if f.BeforeSeq == 0 && f.Offset > 0 {
+		args = append(args, f.Offset)
+		q += fmt.Sprintf(" OFFSET $%d", len(args))
+	}
 
 	rows, err := l.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -187,6 +200,16 @@ func (l *Logger) Query(ctx context.Context, f Filter) ([]Record, error) {
 		out = append(out, *rec)
 	}
 	return out, rows.Err()
+}
+
+// Count returns the total matching audit rows for pagination.
+func (l *Logger) Count(ctx context.Context, f Filter) (int, error) {
+	where, args := auditFilterWhere(f, false)
+	var n int
+	if err := l.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("audit: counting events: %w", err)
+	}
+	return n, nil
 }
 
 // rowScanner is satisfied by pgx.Rows.

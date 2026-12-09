@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/shamalawy/ssh-key-manager/backend/internal/authz"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/vault"
 )
 
@@ -496,5 +497,41 @@ func TestHandleRetryJobRequiresJobWrite(t *testing.T) {
 	s.handleRetryJob(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("retry without job.write returned %d, want 403", w.Code)
+	}
+}
+
+func TestConnectorsAndAlgorithmsPermissions(t *testing.T) {
+	s := &Server{}
+
+	w1 := httptest.NewRecorder()
+	s.handleListConnectors(w1, withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/connectors", nil), authz.PermKeyRead))
+	if w1.Code != http.StatusForbidden {
+		t.Fatalf("GET /connectors without target.read = %d, want 403", w1.Code)
+	}
+
+	w2 := httptest.NewRecorder()
+	s.handleListConnectors(w2, withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/connectors", nil), authz.PermTargetRead))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("GET /connectors with target.read = %d, want 200", w2.Code)
+	}
+
+	w3 := httptest.NewRecorder()
+	s.handleListAlgorithms(w3, withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/keys/algorithms", nil), authz.PermTargetRead))
+	if w3.Code != http.StatusForbidden {
+		t.Fatalf("GET /keys/algorithms without key.read = %d, want 403", w3.Code)
+	}
+
+	w4 := httptest.NewRecorder()
+	s.handleListAlgorithms(w4, withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/keys/algorithms", nil), authz.PermKeyRead))
+	if w4.Code != http.StatusOK || !strings.Contains(w4.Body.String(), "ed25519") {
+		t.Fatalf("GET /keys/algorithms with key.read = %d body=%s", w4.Code, w4.Body.String())
+	}
+}
+
+func TestWriteErrorMapsInvalidBackupPath(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeError(w, service.ErrInvalidBackupPath)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_backup_path") {
+		t.Fatalf("writeError(ErrInvalidBackupPath) = %d body=%s", w.Code, w.Body.String())
 	}
 }

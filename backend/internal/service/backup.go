@@ -88,6 +88,10 @@ type CreateRequest struct {
 	RetainFor time.Duration
 }
 
+// ErrInvalidBackupPath is returned when an archive path points outside
+// the configured backup directory.
+var ErrInvalidBackupPath = errors.New("service: backup path is outside the backup directory")
+
 // BackupMFAWindow is how recently a second factor must have been verified to
 // export or restore an archive.
 //
@@ -386,7 +390,12 @@ func (s *BackupService) Verify(ctx context.Context, subject *authz.Subject, back
 
 // VerifyFile checks an archive on disk.
 func (s *BackupService) VerifyFile(ctx context.Context, path, passphrase string) (*VerifyResult, error) {
-	f, err := os.Open(path)
+	confined, err := s.confinePath(path)
+	if err != nil {
+		return nil, err
+	}
+
+	f, err := os.Open(confined)
 	if err != nil {
 		return nil, fmt.Errorf("service: opening the archive: %w", err)
 	}
@@ -398,7 +407,7 @@ func (s *BackupService) VerifyFile(ctx context.Context, path, passphrase string)
 	}
 
 	result := &VerifyResult{
-		Location:    path,
+		Location:    confined,
 		Kind:        header.Kind,
 		CreatedAt:   header.CreatedAt,
 		KeyCount:    len(payload.Keys),
@@ -459,7 +468,12 @@ func (s *BackupService) Restore(ctx context.Context, subject *authz.Subject, pat
 			"then try again", err)
 	}
 
-	f, err := os.Open(path)
+	confined, err := s.confinePath(path)
+	if err != nil {
+		return nil, err
+	}
+
+	f, err := os.Open(confined)
 	if err != nil {
 		return nil, fmt.Errorf("service: opening the archive: %w", err)
 	}
@@ -520,7 +534,7 @@ func (s *BackupService) Restore(ctx context.Context, subject *authz.Subject, pat
 	s.record(ctx, subject, audit.Event{
 		Action:       audit.ActionBackupRestor,
 		ResourceType: "backup",
-		ResourceName: filepath.Base(path),
+		ResourceName: filepath.Base(confined),
 		Outcome:      outcomeFor(len(result.Problems) == 0),
 		Detail: map[string]any{
 			"archive_created_at": header.CreatedAt,
@@ -568,11 +582,9 @@ func (s *BackupService) OpenForDownload(ctx context.Context, subject *authz.Subj
 		}
 	}
 
-	cleanDir := filepath.Clean(s.dir)
-	cleanLoc := filepath.Clean(record.Location)
-	rel, err := filepath.Rel(cleanDir, cleanLoc)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, nil, fmt.Errorf("service: archive path %q is outside the backup directory", record.Location)
+	cleanLoc, err := s.confinePath(record.Location)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	f, err := os.Open(cleanLoc)
@@ -617,8 +629,8 @@ func (s *BackupService) Delete(ctx context.Context, subject *authz.Subject, id u
 	}
 	// Only remove files this service wrote; the location column is not a
 	// general-purpose delete instruction.
-	if strings.HasPrefix(record.Location, s.dir) {
-		if err := os.Remove(record.Location); err != nil && !os.IsNotExist(err) {
+	if safeLoc, err := s.confinePath(record.Location); err == nil {
+		if err := os.Remove(safeLoc); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("service: removing the archive: %w", err)
 		}
 	}
@@ -634,8 +646,8 @@ func (s *BackupService) PruneExpired(ctx context.Context) (int, error) {
 
 	var removed int
 	for _, b := range expired {
-		if strings.HasPrefix(b.Location, s.dir) {
-			if err := os.Remove(b.Location); err != nil && !os.IsNotExist(err) {
+		if safeLoc, err := s.confinePath(b.Location); err == nil {
+			if err := os.Remove(safeLoc); err != nil && !os.IsNotExist(err) {
 				s.log.Warn("removing an expired archive", "backup", b.Name, "error", err)
 				continue
 			}
@@ -651,6 +663,56 @@ func (s *BackupService) PruneExpired(ctx context.Context) (int, error) {
 
 // Directory reports where archives are written.
 func (s *BackupService) Directory() string { return s.dir }
+
+// confinePath resolves raw relative to s.dir (when relative) or cleans it (when
+// absolute) and ensures both lexical path and resolved symlinks stay inside s.dir.
+func (s *BackupService) confinePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty path", ErrInvalidBackupPath)
+	}
+
+	absDir, err := filepath.Abs(s.dir)
+	if err != nil {
+		return "", fmt.Errorf("service: resolving backup directory: %w", err)
+	}
+	realDir := absDir
+	if resolvedDir, err := filepath.EvalSymlinks(absDir); err == nil {
+		realDir = resolvedDir
+	}
+
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(absDir, candidate)
+	} else {
+		candidate = filepath.Clean(candidate)
+	}
+
+	if !isStrictlyInside(absDir, candidate) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidBackupPath, raw)
+	}
+
+	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+		if !isStrictlyInside(realDir, resolved) {
+			return "", fmt.Errorf("%w: %q resolves outside the backup directory", ErrInvalidBackupPath, raw)
+		}
+	} else if info, lerr := os.Lstat(candidate); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: %q is an unresolvable symlink", ErrInvalidBackupPath, raw)
+	}
+
+	return candidate, nil
+}
+
+func isStrictlyInside(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
 
 func (s *BackupService) record(ctx context.Context, subject *authz.Subject, ev audit.Event) {
 	ev.TenantID = subject.TenantID

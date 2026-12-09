@@ -147,13 +147,13 @@ import type { Backup, BackupVerification } from '../../core/models';
         <div class="card-header"><h2>Restore from file path</h2></div>
         <div class="card-body">
           <p class="small faint">
-            Restore an encrypted archive file already present on the SKM server
-            (for example when migrating into a fresh instance). Keys already present are skipped.
+            Restore an encrypted archive file located inside SKM's configured backup
+            directory (enter a filename or full path within that directory; keys already present are skipped).
           </p>
           <div class="grid cols-2">
             <label>
-              <span class="label">Archive file path</span>
-              <input [(ngModel)]="restorePath" name="restore-path" placeholder="/var/lib/skm/backups/backup.skmbak" />
+              <span class="label">Archive file name or path</span>
+              <input [(ngModel)]="restorePath" name="restore-path" placeholder="backup.skmbak" />
             </label>
             <label>
               <span class="label">Archive passphrase</span>

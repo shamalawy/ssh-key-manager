@@ -226,6 +226,12 @@ func (s *Server) routes() []Route {
 			Permission: "api_token.write",
 		},
 		{
+			Method: "GET", Path: "/api/v1/keys/algorithms", Handler: s.handleListAlgorithms,
+			Tag: "Keys", Summary: "Supported SSH key algorithms.",
+			Permission: "key.read",
+			Return:     "{\"algorithms\":[...]}",
+		},
+		{
 			Method: "GET", Path: "/api/v1/keys", Handler: s.handleListKeys,
 			Tag: "Keys", Summary: "List managed keys.",
 			Permission: "key.read",
@@ -234,6 +240,8 @@ func (s *Server) routes() []Route {
 				{Name: "class", Type: "string", Description: "Filter by key class.", Repeatable: true},
 				{Name: "tag", Type: "string", Description: "Filter by tag.", Repeatable: true},
 				{Name: "q", Type: "string", Description: "Substring match on name or comment."},
+				{Name: "expiring_in_days", Type: "integer", Description: "Filter to keys expiring within N days."},
+				{Name: "compliant", Type: "boolean", Description: "Filter by compliance status."},
 				{Name: "limit", Type: "integer", Description: "Page size."},
 				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
@@ -322,7 +330,10 @@ func (s *Server) routes() []Route {
 				{Name: "connector", Type: "string", Description: "Filter by connector.", Repeatable: true},
 				{Name: "tag", Type: "string", Description: "Filter by tag.", Repeatable: true},
 				{Name: "health", Type: "string", Description: "Filter by health.", Repeatable: true},
+				{Name: "drift", Type: "string", Description: "Filter by drift state.", Repeatable: true},
 				{Name: "q", Type: "string", Description: "Substring match on name or address."},
+				{Name: "limit", Type: "integer", Description: "Page size."},
+				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
 		},
 		{
@@ -516,6 +527,7 @@ func (s *Server) routes() []Route {
 			Query: []Param{
 				{Name: "state", Type: "string", Description: "Filter by state.", Repeatable: true},
 				{Name: "limit", Type: "integer", Description: "Page size."},
+				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
 		},
 		{
@@ -625,6 +637,7 @@ func (s *Server) routes() []Route {
 				{Name: "state", Type: "string", Description: "Filter by state.", Repeatable: true},
 				{Name: "type", Type: "string", Description: "Filter by job type.", Repeatable: true},
 				{Name: "limit", Type: "integer", Description: "Page size."},
+				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
 		},
 		{
@@ -669,6 +682,8 @@ func (s *Server) routes() []Route {
 			Query: []Param{
 				{Name: "state", Type: "string", Description: "unmanaged, adopted, ignored, removed.", Repeatable: true},
 				{Name: "target_id", Type: "string", Description: "Filter to one target."},
+				{Name: "limit", Type: "integer", Description: "Page size."},
+				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
 		},
 		{
@@ -683,7 +698,7 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/discovered-keys/{id}/ignore", Handler: s.handleIgnoreDiscovered,
 			Tag: "Inventory", Summary: "Mark a discovered key as accounted for.",
-			Permission: "target.write",
+			Permission: "key.adopt",
 		},
 		{
 			Method: "GET", Path: "/api/v1/backups", Handler: s.handleListBackups,
@@ -845,7 +860,7 @@ func (s *Server) routes() []Route {
 			Method: "GET", Path: "/api/v1/events/stream", Handler: s.handleEventStream,
 			Tag: "Events", Summary: "Server-sent event stream of live activity.",
 			Detail:     "The bus is bounded and lossy by design: a browser that stops reading drops events rather than stalling the rotation producing them. Reconcile from the REST endpoints after a gap.",
-			Permission: "job.read",
+			Permission: "key.read",
 		},
 		{
 			Method: "GET", Path: "/api/v1/inventory/ansible", Handler: s.handleAnsibleInventory,
@@ -875,6 +890,8 @@ func (s *Server) routes() []Route {
 				{Name: "since", Type: "string", Description: "RFC 3339 or YYYY-MM-DD lower bound."},
 				{Name: "until", Type: "string", Description: "RFC 3339 or YYYY-MM-DD upper bound."},
 				{Name: "limit", Type: "integer", Description: "Page size."},
+				{Name: "offset", Type: "integer", Description: "Page offset."},
+				{Name: "before_seq", Type: "integer", Description: "Return events older than this sequence number."},
 			},
 		},
 		{

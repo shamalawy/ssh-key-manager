@@ -6,11 +6,12 @@ import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { Pager } from '../../shared/pager';
 import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
 
 @Component({
   selector: 'skm-fleet-health',
-  imports: [Alerts, DatePipe, FormsModule],
+  imports: [Alerts, DatePipe, FormsModule, Pager],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .fp { font-family: var(--mono); font-size: 0.78rem; }
@@ -155,7 +156,7 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
                           @if (busyId() === d.id) { <span class="spinner"></span> } Adopt
                         </button>
                       }
-                      @if (auth.can('target.write')) {
+                      @if (auth.can('key.adopt')) {
                         <button class="ghost sm" type="button" (click)="ignore(d)" [disabled]="busyId() !== null">
                           @if (busyId() === d.id) { <span class="spinner"></span> } Ignore
                         </button>
@@ -167,6 +168,7 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
             </tbody>
           </table>
         </div>
+        <skm-pager [total]="discTotal()" [limit]="discLimit" [offset]="discOffset()" (offsetChange)="onDiscPageChange($event)" />
       } @else if (loadingDiscovered()) {
         <div class="empty"><span class="spinner"></span> Loading…</div>
       } @else {
@@ -185,6 +187,9 @@ export class FleetHealthPage implements OnInit, OnDestroy {
   private readonly confirm = inject(Confirm);
 
   protected readonly discovered = signal<DiscoveredKey[]>([]);
+  protected readonly discLimit = 25;
+  protected readonly discOffset = signal(0);
+  protected readonly discTotal = signal(0);
   protected readonly targets = signal<Target[]>([]);
   protected readonly loadingTargets = signal(true);
   protected readonly loadingDiscovered = signal(true);
@@ -216,22 +221,25 @@ export class FleetHealthPage implements OnInit, OnDestroy {
 
   protected setFilter(value: string): void {
     this.filter.set(value);
-    this.refresh();
+    this.discOffset.set(0);
+    this.refreshDiscovered();
+  }
+
+  protected onDiscPageChange(nextOffset: number): void {
+    this.discOffset.set(nextOffset);
+    this.refreshDiscovered();
   }
 
   protected refresh(): void {
-    const state = this.filter();
-    this.loadingDiscovered.set(true);
-    this.api.listDiscovered(state ? { state: [state] } : {}).subscribe({
-      next: (res) => {
-        this.discovered.set(res.items);
-        this.loadingDiscovered.set(false);
-      },
-      error: (err: Error) => {
-        this.error.set(err.message);
-        this.loadingDiscovered.set(false);
-      },
-    });
+    if (!this.auth.can('target.read')) {
+      this.targets.set([]);
+      this.discovered.set([]);
+      this.discTotal.set(0);
+      this.loadingTargets.set(false);
+      this.loadingDiscovered.set(false);
+      return;
+    }
+    this.refreshDiscovered();
     this.loadingTargets.set(true);
     this.api.listTargets().subscribe({
       next: (res) => {
@@ -241,6 +249,34 @@ export class FleetHealthPage implements OnInit, OnDestroy {
       error: (err: Error) => {
         this.error.set(err.message);
         this.loadingTargets.set(false);
+      },
+    });
+  }
+
+  private refreshDiscovered(): void {
+    if (!this.auth.can('target.read')) {
+      this.loadingDiscovered.set(false);
+      return;
+    }
+    const state = this.filter();
+    this.loadingDiscovered.set(true);
+    this.api.listDiscovered({
+      ...(state ? { state: [state] } : {}),
+      limit: this.discLimit,
+      offset: this.discOffset(),
+    }).subscribe({
+      next: (res) => {
+        this.discovered.set(res.items);
+        this.discTotal.set(res.total);
+        this.loadingDiscovered.set(false);
+        if (res.items.length === 0 && this.discOffset() > 0 && res.total > 0) {
+          this.discOffset.set(Math.max(0, this.discOffset() - this.discLimit));
+          this.refreshDiscovered();
+        }
+      },
+      error: (err: Error) => {
+        this.error.set(err.message);
+        this.loadingDiscovered.set(false);
       },
     });
   }

@@ -670,21 +670,29 @@ func TestCredentialAndConsumerUpdate(t *testing.T) {
 		t.Fatalf("expected key_id bound & secret cleared, got %+v", bound)
 	}
 
-	// Consumer update
+	// Consumer update + sealed secret
+	consSealed := &vault.Sealed{KEKVersion: 1, WrappedDEK: []byte("dek"), Ciphertext: []byte("ct")}
 	cons, err := consumers.Create(ctx, &Consumer{
 		Name: "ci-hook", Kind: ConsumerWebhook, KeyID: k.ID,
-		Config: map[string]any{"url": "https://example.com/hook", "token": "keep-me"}, Enabled: true,
-	})
+		Config: map[string]any{"url": "https://example.com/hook"}, Enabled: true,
+	}, consSealed)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !cons.HasSecret {
+		t.Fatal("expected created consumer HasSecret=true")
+	}
 	cons.Name = "ci-hook-v2"
 	cons.Enabled = false
-	consUpdated, err := consumers.Update(ctx, cons)
+	consUpdated, err := consumers.Update(ctx, cons, false, nil)
 	if err != nil {
 		t.Fatalf("consumers.Update: %v", err)
 	}
-	if consUpdated.Name != "ci-hook-v2" || consUpdated.Enabled {
+	if consUpdated.Name != "ci-hook-v2" || consUpdated.Enabled || !consUpdated.HasSecret {
 		t.Fatalf("unexpected consumer update: %+v", consUpdated)
+	}
+	loadedSecret, err := consumers.LoadSecret(ctx, DefaultTenantID, cons.ID)
+	if err != nil || string(loadedSecret.Ciphertext) != "ct" {
+		t.Fatalf("LoadSecret = %+v, %v", loadedSecret, err)
 	}
 }

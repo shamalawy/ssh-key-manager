@@ -108,19 +108,36 @@ func DefaultOptions() Options {
 
 // Runner is the worker pool.
 type Runner struct {
-	jobs  *store.Jobs
-	opts  Options
-	log   *slog.Logger
-	id    string
-	mu    sync.RWMutex
-	table map[string]Handler
-	wg    sync.WaitGroup
+	jobs    *store.Jobs
+	opts    Options
+	log     *slog.Logger
+	id      string
+	mu      sync.RWMutex
+	table   map[string]Handler
+	onEvent func(ctx context.Context, tenantID uuid.UUID, evType string, j *store.Job)
+	wg      sync.WaitGroup
 
 	// stop cancels the workers' context. The runner owns it rather than
 	// relying on the caller cancelling first, because Stop() would otherwise
 	// block forever on any shutdown path that did not — including a server
 	// exiting because ListenAndServe failed.
 	stop context.CancelFunc
+}
+
+// SetEventHook registers a callback invoked on job state transitions.
+func (r *Runner) SetEventHook(fn func(ctx context.Context, tenantID uuid.UUID, evType string, j *store.Job)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onEvent = fn
+}
+
+func (r *Runner) emitEvent(ctx context.Context, tenantID uuid.UUID, evType string, j *store.Job) {
+	r.mu.RLock()
+	fn := r.onEvent
+	r.mu.RUnlock()
+	if fn != nil && j != nil {
+		fn(ctx, tenantID, evType, j)
+	}
 }
 
 // NewRunner builds a worker pool. The worker identity includes the hostname so
@@ -276,6 +293,7 @@ func (r *Runner) execute(ctx context.Context, job *store.Job) {
 	go r.heartbeat(jobCtx, job.ID, heartbeatDone)
 
 	started := time.Now()
+	r.emitEvent(ctx, job.TenantID, "job.updated", job)
 	result, err := r.safely(jobCtx, handler, job, logger)
 	close(heartbeatDone)
 
@@ -284,6 +302,10 @@ func (r *Runner) execute(ctx context.Context, job *store.Job) {
 	if err == nil {
 		if err := r.jobs.Succeed(context.WithoutCancel(ctx), job.ID, result); err != nil {
 			r.log.Error("recording job success", "job", job.ID, "error", err)
+		} else {
+			doneJob := *job
+			doneJob.State = store.JobSucceeded
+			r.emitEvent(context.WithoutCancel(ctx), job.TenantID, "job.updated", &doneJob)
 		}
 		r.log.Info("job completed", "job", job.ID, "type", job.Type, "duration", elapsed)
 		return
@@ -305,6 +327,16 @@ func (r *Runner) execute(ctx context.Context, job *store.Job) {
 			return
 		}
 	}
+
+	updatedJob := *job
+	updatedJob.LastError = err.Error()
+	if dead {
+		updatedJob.State = store.JobDead
+		r.emitEvent(recordCtx, job.TenantID, "job.failed", &updatedJob)
+	} else {
+		updatedJob.State = store.JobQueued
+	}
+	r.emitEvent(recordCtx, job.TenantID, "job.updated", &updatedJob)
 
 	logger.Error(recordCtx, err.Error(), map[string]any{
 		"attempt": job.Attempts, "dead": dead,

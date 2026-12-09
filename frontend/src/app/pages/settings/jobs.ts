@@ -3,12 +3,19 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
+import { debounceTime, filter } from 'rxjs/operators';
 
 import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
+import { Live } from '../../core/live';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { Pager } from '../../shared/pager';
 import type { Job, JobLog } from '../../core/models';
+
+function isJobActive(j: Job): boolean {
+  return j.state === 'queued' || j.state === 'running';
+}
 
 const JOB_TYPES = [
   'deploy', 'reconcile', 'rotation.step', 'rotation.stage',
@@ -18,7 +25,7 @@ const JOB_TYPES = [
 
 @Component({
   selector: 'skm-jobs',
-  imports: [Alerts, DatePipe, FormsModule],
+  imports: [Alerts, DatePipe, FormsModule, Pager],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .state { font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px;
@@ -61,7 +68,9 @@ const JOB_TYPES = [
     </div>
 
     <div class="card" style="margin-bottom: 1.4rem;">
-      @if (jobs().length) {
+      @if (!auth.can('job.read')) {
+        <div class="empty">You do not have permission to view jobs.</div>
+      } @else if (jobs().length) {
         <div class="table-wrap">
           <table>
             <thead>
@@ -95,6 +104,7 @@ const JOB_TYPES = [
             </tbody>
           </table>
         </div>
+        <skm-pager [total]="total()" [limit]="pageSize" [offset]="offset()" (offsetChange)="onPageChange($event)" />
       } @else {
         <div class="empty">No jobs match this filter.</div>
       }
@@ -129,11 +139,15 @@ const JOB_TYPES = [
 export class JobsPage implements OnInit, OnDestroy {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  private readonly live = inject(Live);
   private readonly confirm = inject(Confirm);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
   protected readonly jobs = signal<Job[]>([]);
+  protected readonly pageSize = 25;
+  protected readonly offset = signal(0);
+  protected readonly total = signal(0);
   protected readonly logs = signal<JobLog[]>([]);
   protected readonly selected = signal<Job | null>(null);
   protected readonly filter = signal<string>('');
@@ -154,6 +168,7 @@ export class JobsPage implements OnInit, OnDestroy {
   ];
 
   private cursor = 0;
+  private detach?: () => void;
   private poller?: ReturnType<typeof setInterval>;
 
   ngOnInit(): void {
@@ -165,45 +180,103 @@ export class JobsPage implements OnInit, OnDestroy {
         this.filter.set(allowed ? st : '');
         const tp = params.get('type') ?? '';
         this.typeFilter.set(tp);
+        this.offset.set(0);
         this.refresh();
       });
-    this.poller = setInterval(() => this.refresh(), 3000);
+
+    if (this.auth.can('job.read')) {
+      this.detach = this.live.attach();
+      this.live.events$
+        .pipe(
+          filter((ev) =>
+            ev.type === 'job.updated' ||
+            ev.type === 'job.failed' ||
+            ev.type.startsWith('rotation.') ||
+            ev.type === 'backup.completed' ||
+            ev.type === 'key.deployed' ||
+            ev.type === 'deploy.failed' ||
+            ev.type === 'drift.detected'),
+          debounceTime(300),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe(() => this.refresh());
+    }
   }
 
   ngOnDestroy(): void {
+    this.detach?.();
     if (this.poller) clearInterval(this.poller);
   }
 
   protected setFilter(value: string): void {
     this.filter.set(value);
+    this.offset.set(0);
     this.refresh();
   }
 
   protected setTypeFilter(value: string): void {
     this.typeFilter.set(value);
+    this.offset.set(0);
     this.refresh();
   }
 
+  protected onPageChange(nextOffset: number): void {
+    this.offset.set(nextOffset);
+    this.refresh();
+  }
+
+  private syncPoller(): void {
+    const cur = this.selected();
+    const needsPoll = this.jobs().some(isJobActive) || (cur ? isJobActive(cur) : false);
+    if (needsPoll && !this.poller) {
+      this.poller = setInterval(() => this.refresh(), 3000);
+    } else if (!needsPoll && this.poller) {
+      clearInterval(this.poller);
+      this.poller = undefined;
+    }
+  }
+
   protected refresh(): void {
+    if (!this.auth.can('job.read')) {
+      this.jobs.set([]);
+      this.total.set(0);
+      return;
+    }
     const state = this.filter();
     const type = this.typeFilter();
+    const current = this.selected();
+    const wasActive = current ? isJobActive(current) : false;
+
     this.api.listJobs({
       state: state ? [state] : undefined,
       type: type ? [type] : undefined,
+      limit: this.pageSize,
+      offset: this.offset(),
     }).subscribe({
       next: (res) => {
         this.jobs.set(res.items);
-        const current = this.selected();
-        if (current) {
-          const updated = res.items.find((j) => j.id === current.id);
-          if (updated) this.selected.set(updated);
+        this.total.set(res.total);
+        if (res.items.length === 0 && this.offset() > 0 && res.total > 0) {
+          this.offset.set(Math.max(0, this.offset() - this.pageSize));
+          this.refresh();
+          return;
         }
+        const cur = this.selected();
+        let nowActive = cur ? isJobActive(cur) : false;
+        if (cur) {
+          const updated = res.items.find((j) => j.id === cur.id);
+          if (updated) {
+            this.selected.set(updated);
+            nowActive = isJobActive(updated);
+          }
+        }
+        if (cur && (wasActive || nowActive)) {
+          this.pollLogs(cur.id);
+        }
+        this.syncPoller();
       },
       error: (err: Error) => this.error.set(err.message),
     });
-
-    const current = this.selected();
-    if (current) this.pollLogs(current.id);
   }
 
   protected open(j: Job): void {
@@ -213,6 +286,7 @@ export class JobsPage implements OnInit, OnDestroy {
     this.logs.set([]);
     this.cursor = 0;
     this.pollLogs(j.id);
+    this.syncPoller();
   }
 
   private pollLogs(id: string): void {

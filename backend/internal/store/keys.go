@@ -201,17 +201,14 @@ type KeyFilter struct {
 	Offset     int
 }
 
-// List returns keys matching the filter, newest first.
-func (s *Keys) List(ctx context.Context, f KeyFilter) ([]Key, error) {
-	if f.TenantID == uuid.Nil {
-		f.TenantID = DefaultTenantID
-	}
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 100
+func keyFilterWhere(f KeyFilter) (string, []any) {
+	tenantID := f.TenantID
+	if tenantID == uuid.Nil {
+		tenantID = DefaultTenantID
 	}
 
-	q := `SELECT ` + keyColumns + ` FROM keys WHERE tenant_id = $1`
-	args := []any{f.TenantID}
+	q := ` WHERE tenant_id = $1`
+	args := []any{tenantID}
 
 	add := func(clause string, val any) {
 		args = append(args, val)
@@ -246,10 +243,23 @@ func (s *Keys) List(ctx context.Context, f KeyFilter) ([]Key, error) {
 			" AND (lower(name) LIKE $%d OR lower(comment) LIKE $%d OR lower(fingerprint_sha256) LIKE $%d)",
 			len(args), len(args), len(args))
 	}
+	return q, args
+}
 
+// List returns keys matching the filter, newest first.
+func (s *Keys) List(ctx context.Context, f KeyFilter) ([]Key, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where, args := keyFilterWhere(f)
 	args = append(args, f.Limit)
-	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
-	args = append(args, f.Offset)
+	q := `SELECT ` + keyColumns + ` FROM keys` + where + fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
+	args = append(args, offset)
 	q += fmt.Sprintf(" OFFSET $%d", len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -267,6 +277,16 @@ func (s *Keys) List(ctx context.Context, f KeyFilter) ([]Key, error) {
 		out = append(out, *k)
 	}
 	return out, rows.Err()
+}
+
+// CountFiltered returns how many keys match a full KeyFilter, for pagination totals.
+func (s *Keys) CountFiltered(ctx context.Context, f KeyFilter) (int, error) {
+	where, args := keyFilterWhere(f)
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM keys`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: counting keys: %w", err)
+	}
+	return n, nil
 }
 
 // Count returns how many keys match a filter, for pagination totals.

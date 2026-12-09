@@ -155,7 +155,15 @@ func TestConsumerServiceUpdatePreservesSecretToken(t *testing.T) {
 		t.Fatalf("Update without key.reveal = %v, want ErrDenied", err)
 	}
 
-	// Updating config with blank token preserves existing secret token.
+	// Updating config with blank token preserves existing encrypted secret token
+	// and never exposes it in Consumer.Config.
+	if !created.HasSecret {
+		t.Fatalf("expected created.HasSecret=true")
+	}
+	if _, leaked := created.Config["token"]; leaked {
+		t.Fatalf("expected token to be stripped from created.Config, got %v", created.Config["token"])
+	}
+
 	disabled := false
 	updated, err := consumerSvc.Update(ctx, subj, created.ID, &newName, map[string]any{
 		"address": "https://vault.example.com", "mount": "kv", "path": "ssh/ci2", "token": "",
@@ -163,7 +171,57 @@ func TestConsumerServiceUpdatePreservesSecretToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update consumer: %v", err)
 	}
-	if updated.Name != "renamed-sink" || updated.Enabled || updated.Config["token"] != "secret-tok" || updated.Config["mount"] != "kv" {
+	if updated.Name != "renamed-sink" || updated.Enabled || !updated.HasSecret || updated.Config["mount"] != "kv" {
 		t.Fatalf("unexpected updated consumer: %+v", updated)
 	}
+	if _, leaked := updated.Config["token"]; leaked {
+		t.Fatalf("expected token to be stripped from updated.Config")
+	}
+
+	// Verify DB row stores sealed ciphertext == "secret-tok" and JSONB config omits it.
+	sealed, err := consumerSvc.consumers.LoadSecret(ctx, store.DefaultTenantID, created.ID)
+	if err != nil {
+		t.Fatalf("LoadSecret: %v", err)
+	}
+	plain, err := v.Decrypt(sealed, []byte(created.ID.String()))
+	if err != nil || string(plain) != "secret-tok" {
+		t.Fatalf("decrypted token = %q, err=%v; want secret-tok", string(plain), err)
+	}
+	var rawCfg string
+	if err := pool.QueryRow(ctx, `SELECT config::text FROM consumers WHERE id = $1`, created.ID).Scan(&rawCfg); err != nil {
+		t.Fatal(err)
+	}
+	if rawCfg == "" || string(rawCfg) == `null` {
+		t.Fatalf("unexpected raw config %q", rawCfg)
+	}
+	if len(rawCfg) > 0 && (containsStr(rawCfg, "secret-tok") || containsStr(rawCfg, `"token"`)) {
+		t.Fatalf("plaintext token leaked into DB config JSONB: %s", rawCfg)
+	}
+
+	// Replacing token updates the vault ciphertext.
+	updated2, err := consumerSvc.Update(ctx, subj, created.ID, nil, map[string]any{
+		"address": "https://vault.example.com", "mount": "kv", "path": "ssh/ci2", "token": "new-tok",
+	}, nil)
+	if err != nil || !updated2.HasSecret {
+		t.Fatalf("Update rotating token: %v", err)
+	}
+	sealed2, err := consumerSvc.consumers.LoadSecret(ctx, store.DefaultTenantID, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain2, err := v.Decrypt(sealed2, []byte(created.ID.String()))
+	if err != nil || string(plain2) != "new-tok" {
+		t.Fatalf("decrypted rotated token = %q, err=%v; want new-tok", string(plain2), err)
+	}
+}
+
+func containsStr(haystack, needle string) bool {
+	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
+		for i := 0; i <= len(haystack)-len(needle); i++ {
+			if haystack[i:i+len(needle)] == needle {
+				return true
+			}
+		}
+		return false
+	}())
 }

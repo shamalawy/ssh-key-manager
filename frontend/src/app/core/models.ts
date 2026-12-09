@@ -466,6 +466,7 @@ export interface Consumer {
   kind: string;
   config: Record<string, unknown>;
   enabled: boolean;
+  has_secret?: boolean;
   last_delivered_at?: string;
   last_error?: string;
   created_at: string;

@@ -1,5 +1,7 @@
 import { DestroyRef, Injectable, NgZone, inject, signal } from '@angular/core';
+import { Subject } from 'rxjs';
 
+import { Auth } from './auth';
 import type { LiveEvent } from './models';
 
 /**
@@ -12,8 +14,12 @@ import type { LiveEvent } from './models';
  */
 @Injectable({ providedIn: 'root' })
 export class Live {
+  private readonly auth = inject(Auth);
   private readonly zone = inject(NgZone);
   private readonly destroyRef = inject(DestroyRef);
+
+  private readonly eventSubject = new Subject<LiveEvent>();
+  readonly events$ = this.eventSubject.asObservable();
 
   /** The most recent events, newest first, capped so a long-lived tab does
    *  not accumulate without bound. */
@@ -46,6 +52,7 @@ export class Live {
 
   private open(): void {
     if (this.source) return;
+    if (!this.auth.can('key.read') || typeof EventSource === 'undefined') return;
 
     const source = new EventSource('/api/v1/events/stream', { withCredentials: true });
     this.source = source;
@@ -79,6 +86,7 @@ export class Live {
 
     this.zone.run(() => {
       this.recent.update((list) => [parsed, ...list].slice(0, 200));
+      this.eventSubject.next(parsed);
     });
   }
 
@@ -97,6 +105,6 @@ const KNOWN_EVENTS = [
   'key.created', 'key.revoked', 'key.expiring', 'key.deployed',
   'deploy.failed', 'rotation.started', 'rotation.staged', 'rotation.verified',
   'rotation.soaking', 'rotation.completed', 'rotation.failed', 'rotation.aborted',
-  'drift.detected', 'verification.failed', 'job.failed', 'backup.completed',
-  'discovery.unmanaged_key',
+  'drift.detected', 'verification.failed', 'job.failed', 'job.updated',
+  'backup.completed', 'discovery.unmanaged_key',
 ];

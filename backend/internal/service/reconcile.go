@@ -435,6 +435,15 @@ func (s *ReconcileService) ListDiscovered(ctx context.Context, subject *authz.Su
 	return s.discovery.List(ctx, f)
 }
 
+// CountDiscovered returns total matching discovered keys for pagination.
+func (s *ReconcileService) CountDiscovered(ctx context.Context, subject *authz.Subject, f store.DiscoveryFilter) (int, error) {
+	if err := subject.Require(authz.PermTargetRead); err != nil {
+		return 0, err
+	}
+	f.TenantID = subject.TenantID
+	return s.discovery.Count(ctx, f)
+}
+
 // managedByFingerprint indexes every key SKM knows about.
 func (s *ReconcileService) managedByFingerprint(ctx context.Context, tenantID uuid.UUID) (map[string]store.Key, error) {
 	all, err := s.keys.List(ctx, store.KeyFilter{TenantID: tenantID, Limit: 1000})

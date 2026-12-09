@@ -371,19 +371,17 @@ type JobFilter struct {
 	RotationID *uuid.UUID
 	TargetID   *uuid.UUID
 	Limit      int
+	Offset     int
 }
 
-// List returns jobs newest first.
-func (s *Jobs) List(ctx context.Context, f JobFilter) ([]Job, error) {
-	if f.TenantID == uuid.Nil {
-		f.TenantID = DefaultTenantID
-	}
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 100
+func jobFilterWhere(f JobFilter) (string, []any) {
+	tenantID := f.TenantID
+	if tenantID == uuid.Nil {
+		tenantID = DefaultTenantID
 	}
 
 	var conds []string
-	args := []any{f.TenantID}
+	args := []any{tenantID}
 	add := func(cond string, v any) {
 		args = append(args, v)
 		conds = append(conds, fmt.Sprintf(cond, len(args)))
@@ -402,12 +400,28 @@ func (s *Jobs) List(ctx context.Context, f JobFilter) ([]Job, error) {
 		add("target_id = $%d", *f.TargetID)
 	}
 
-	query := `SELECT ` + jobColumns + ` FROM jobs WHERE tenant_id = $1`
+	where := ` WHERE tenant_id = $1`
 	if len(conds) > 0 {
-		query += " AND " + strings.Join(conds, " AND ")
+		where += " AND " + strings.Join(conds, " AND ")
 	}
+	return where, args
+}
+
+// List returns jobs newest first.
+func (s *Jobs) List(ctx context.Context, f JobFilter) ([]Job, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where, args := jobFilterWhere(f)
 	args = append(args, f.Limit)
-	query += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
+	query := `SELECT ` + jobColumns + ` FROM jobs` + where + fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
+	args = append(args, offset)
+	query += fmt.Sprintf(" OFFSET $%d", len(args))
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -424,6 +438,16 @@ func (s *Jobs) List(ctx context.Context, f JobFilter) ([]Job, error) {
 		out = append(out, *j)
 	}
 	return out, rows.Err()
+}
+
+// Count returns how many jobs match a JobFilter, for pagination totals.
+func (s *Jobs) Count(ctx context.Context, f JobFilter) (int, error) {
+	where, args := jobFilterWhere(f)
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM jobs`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: counting jobs: %w", err)
+	}
+	return n, nil
 }
 
 // JobLog is one line of a job's progress, streamed to the interface.

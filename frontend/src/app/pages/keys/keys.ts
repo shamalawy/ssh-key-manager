@@ -12,13 +12,14 @@ import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
 import { Alerts } from '../../shared/alerts';
+import { Pager } from '../../shared/pager';
 import { StepUp } from '../../shared/stepup';
 import type { ApiError } from '../../core/api';
 import type { Assignment, ManagedKey } from '../../core/models';
 
 @Component({
   selector: 'skm-keys',
-  imports: [FormsModule, DatePipe, Modal, Alerts, StepUp, RouterLink],
+  imports: [FormsModule, DatePipe, Modal, Alerts, Pager, StepUp, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .fingerprint { font-family: var(--mono); font-size: 0.78rem; color: var(--text-muted); }
@@ -72,13 +73,13 @@ import type { Assignment, ManagedKey } from '../../core/models';
         <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
       }
       <span class="spacer"></span>
-      <span class="muted small">{{ displayedKeys().length }} key(s)</span>
+      <span class="muted small">{{ total() }} key(s)</span>
     </div>
 
     <div class="card">
       @if (loading()) {
         <div class="empty"><span class="spinner"></span> Loading…</div>
-      } @else if (displayedKeys().length === 0) {
+      } @else if (keys().length === 0) {
         <div class="empty">
           {{ hasFilters() ? 'No keys match the current filters.' : 'No keys yet. Generate one to get started.' }}
         </div>
@@ -92,7 +93,7 @@ import type { Assignment, ManagedKey } from '../../core/models';
               </tr>
             </thead>
             <tbody>
-              @for (k of displayedKeys(); track k.id) {
+              @for (k of keys(); track k.id) {
                 <tr>
                   <td>
                     <strong>{{ k.name }}</strong>
@@ -126,6 +127,7 @@ import type { Assignment, ManagedKey } from '../../core/models';
             </tbody>
           </table>
         </div>
+        <skm-pager [total]="total()" [limit]="pageSize" [offset]="offset()" (offsetChange)="onPageChange($event)" />
       }
     </div>
 
@@ -449,7 +451,10 @@ export class KeysPage implements OnInit {
   private listSub?: Subscription;
 
   protected readonly keys = signal<ManagedKey[]>([]);
-  protected readonly algorithms = signal<string[]>(['ed25519']);
+  protected readonly pageSize = 25;
+  protected readonly offset = signal(0);
+  protected readonly total = signal(0);
+  protected readonly algorithms = signal<string[]>(['ed25519', 'ecdsa-p256', 'ecdsa-p384', 'ecdsa-p521', 'rsa-3072', 'rsa-4096']);
   protected readonly loading = signal(true);
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -484,11 +489,6 @@ export class KeysPage implements OnInit {
     () => Boolean(this.search().trim() || this.statusFilter() || this.specialFilter()),
   );
 
-  protected readonly displayedKeys = computed(() => {
-    const list = this.keys();
-    return this.specialFilter() === 'non_compliant' ? list.filter((k) => !k.compliant) : list;
-  });
-
   /** The assignments of whichever key the details dialog is showing. */
   protected readonly keyAssignments = computed(() => {
     const k = this.selected();
@@ -498,7 +498,10 @@ export class KeysPage implements OnInit {
   ngOnInit(): void {
     this.searchChanged
       .pipe(debounceTime(250), takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.reload());
+      .subscribe(() => {
+        this.offset.set(0);
+        this.reload();
+      });
 
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -507,14 +510,19 @@ export class KeysPage implements OnInit {
         const st = params.get('status') ?? '';
         this.specialFilter.set(f === 'expiring' || f === 'non_compliant' ? f : '');
         this.statusFilter.set(this.statuses.includes(st) ? st : '');
+        this.offset.set(0);
         this.reload();
       });
 
-    this.api.connectors().subscribe({
-      next: (r) => this.algorithms.set(r.algorithms),
-      error: (err: Error) => this.error.set(err.message),
-    });
-    this.loadAssignments();
+    if (this.auth.can('key.read')) {
+      this.api.keyAlgorithms().subscribe({
+        next: (r) => {
+          if (r.algorithms.length) this.algorithms.set(r.algorithms);
+        },
+        error: () => { /* keep built-in algorithm fallback */ },
+      });
+      this.loadAssignments();
+    }
   }
 
   private loadAssignments(): void {
@@ -531,11 +539,13 @@ export class KeysPage implements OnInit {
 
   protected onStatusChange(value: string): void {
     this.statusFilter.set(value);
+    this.offset.set(0);
     this.reload();
   }
 
   protected onSpecialFilterChange(value: string): void {
     this.specialFilter.set(value === 'expiring' || value === 'non_compliant' ? value : '');
+    this.offset.set(0);
     this.reload();
   }
 
@@ -543,20 +553,40 @@ export class KeysPage implements OnInit {
     this.search.set('');
     this.statusFilter.set('');
     this.specialFilter.set('');
+    this.offset.set(0);
+    this.reload();
+  }
+
+  protected onPageChange(nextOffset: number): void {
+    this.offset.set(nextOffset);
     this.reload();
   }
 
   protected reload(): void {
+    if (!this.auth.can('key.read')) {
+      this.keys.set([]);
+      this.total.set(0);
+      this.loading.set(false);
+      return;
+    }
     this.listSub?.unsubscribe();
     this.loading.set(true);
     this.listSub = this.api.listKeys({
       q: this.search().trim() || undefined,
       status: this.statusFilter() ? [this.statusFilter()] : undefined,
       expiring_in_days: this.specialFilter() === 'expiring' ? 30 : undefined,
+      compliant: this.specialFilter() === 'non_compliant' ? false : undefined,
+      limit: this.pageSize,
+      offset: this.offset(),
     }).subscribe({
       next: (r) => {
         this.keys.set(r.items);
+        this.total.set(r.total);
         this.loading.set(false);
+        if (r.items.length === 0 && this.offset() > 0 && r.total > 0) {
+          this.offset.set(Math.max(0, this.offset() - this.pageSize));
+          this.reload();
+        }
       },
       error: (err: Error) => {
         this.error.set(err.message);

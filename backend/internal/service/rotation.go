@@ -1140,10 +1140,23 @@ func (s *RotationService) Get(ctx context.Context, subject *authz.Subject, id uu
 
 // List returns rotations.
 func (s *RotationService) List(ctx context.Context, subject *authz.Subject, states []string, limit int) ([]store.Rotation, error) {
+	return s.ListPage(ctx, subject, states, limit, 0)
+}
+
+// ListPage returns a paginated slice of rotations.
+func (s *RotationService) ListPage(ctx context.Context, subject *authz.Subject, states []string, limit, offset int) ([]store.Rotation, error) {
 	if err := subject.Require(authz.PermRotationRead); err != nil {
 		return nil, err
 	}
-	return s.rotations.ListRotations(ctx, subject.TenantID, states, limit)
+	return s.rotations.ListRotationsPage(ctx, subject.TenantID, states, limit, offset)
+}
+
+// Count returns total rotations matching the filter, for pagination.
+func (s *RotationService) Count(ctx context.Context, subject *authz.Subject, states []string) (int, error) {
+	if err := subject.Require(authz.PermRotationRead); err != nil {
+		return 0, err
+	}
+	return s.rotations.CountRotations(ctx, subject.TenantID, states)
 }
 
 // systemSubject rebuilds the acting subject for a queued step.

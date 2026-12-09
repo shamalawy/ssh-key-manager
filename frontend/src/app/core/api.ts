@@ -140,13 +140,22 @@ export class Api {
 
   // ---------------------------------------------------------------- keys ---
 
-  listKeys(filter: { status?: string[]; tag?: string[]; expiring_in_days?: number; q?: string } = {}): Observable<ListResponse<ManagedKey>> {
-    let params = new HttpParams().set('limit', '200');
+  listKeys(filter: {
+    status?: string[]; tag?: string[]; expiring_in_days?: number;
+    compliant?: boolean; q?: string; limit?: number; offset?: number;
+  } = {}): Observable<ListResponse<ManagedKey>> {
+    let params = new HttpParams().set('limit', String(filter.limit ?? 200));
     filter.status?.forEach((s) => (params = params.append('status', s)));
     filter.tag?.forEach((t) => (params = params.append('tag', t)));
     if (filter.expiring_in_days != null) params = params.set('expiring_in_days', String(filter.expiring_in_days));
+    if (filter.compliant != null) params = params.set('compliant', String(filter.compliant));
     if (filter.q) params = params.set('q', filter.q);
+    if (filter.offset != null) params = params.set('offset', String(filter.offset));
     return this.get<ListResponse<ManagedKey>>('/keys', params);
+  }
+
+  keyAlgorithms(): Observable<{ algorithms: string[] }> {
+    return this.get('/keys/algorithms');
   }
 
   getKey(id: string): Observable<ManagedKey> {
@@ -187,13 +196,17 @@ export class Api {
 
   // ------------------------------------------------------------- targets ---
 
-  listTargets(filter: { kind?: string[]; tag?: string[]; health?: string; drift?: string; q?: string } = {}): Observable<ListResponse<Target>> {
-    let params = new HttpParams().set('limit', '500');
+  listTargets(filter: {
+    kind?: string[]; tag?: string[]; health?: string; drift?: string;
+    q?: string; limit?: number; offset?: number;
+  } = {}): Observable<ListResponse<Target>> {
+    let params = new HttpParams().set('limit', String(filter.limit ?? 500));
     filter.kind?.forEach((k) => (params = params.append('kind', k)));
     filter.tag?.forEach((t) => (params = params.append('tag', t)));
     if (filter.health) params = params.set('health', filter.health);
     if (filter.drift) params = params.set('drift', filter.drift);
     if (filter.q) params = params.set('q', filter.q);
+    if (filter.offset != null) params = params.set('offset', String(filter.offset));
     return this.get<ListResponse<Target>>('/targets', params);
   }
 
@@ -348,9 +361,10 @@ export class Api {
 
   listAudit(filter: {
     action?: string[]; actor?: string; resource_type?: string;
-    outcome?: string; since?: string; until?: string; limit?: number;
+    outcome?: string; since?: string; until?: string; limit?: number; offset?: number;
   } = {}): Observable<ListResponse<AuditEvent>> {
-    const params = auditParams(filter, filter.limit ?? 100);
+    let params = auditParams(filter, filter.limit ?? 100);
+    if (filter.offset != null) params = params.set('offset', String(filter.offset));
     return this.get<ListResponse<AuditEvent>>('/audit', params);
   }
 
@@ -393,9 +407,11 @@ export class Api {
 
   // ------------------------------------------------------------ rotation ---
 
-  listRotations(states: string[] = []): Observable<ListResponse<Rotation>> {
-    let params = new HttpParams().set('limit', '100');
-    states.forEach((s) => (params = params.append('state', s)));
+  listRotations(filter: { state?: string[]; limit?: number; offset?: number } | string[] = {}): Observable<ListResponse<Rotation>> {
+    const f = Array.isArray(filter) ? { state: filter } : filter;
+    let params = new HttpParams().set('limit', String(f.limit ?? 100));
+    f.state?.forEach((s) => (params = params.append('state', s)));
+    if (f.offset != null) params = params.set('offset', String(f.offset));
     return this.get<ListResponse<Rotation>>('/rotations', params);
   }
 
@@ -459,11 +475,14 @@ export class Api {
 
   // ---------------------------------------------------------------- jobs ---
 
-  listJobs(filter: { state?: string[]; type?: string[]; rotation_id?: string } = {}): Observable<ListResponse<Job>> {
-    let params = new HttpParams().set('limit', '100');
+  listJobs(filter: {
+    state?: string[]; type?: string[]; rotation_id?: string; limit?: number; offset?: number;
+  } = {}): Observable<ListResponse<Job>> {
+    let params = new HttpParams().set('limit', String(filter.limit ?? 100));
     filter.state?.forEach((s) => (params = params.append('state', s)));
     filter.type?.forEach((t) => (params = params.append('type', t)));
     if (filter.rotation_id) params = params.set('rotation_id', filter.rotation_id);
+    if (filter.offset != null) params = params.set('offset', String(filter.offset));
     return this.get<ListResponse<Job>>('/jobs', params);
   }
 
@@ -490,10 +509,13 @@ export class Api {
     return this.post('/reconcile', { target_id: targetId ?? '', async });
   }
 
-  listDiscovered(filter: { state?: string[]; target_id?: string } = {}): Observable<ListResponse<DiscoveredKey>> {
-    let params = new HttpParams().set('limit', '300');
+  listDiscovered(filter: {
+    state?: string[]; target_id?: string; limit?: number; offset?: number;
+  } = {}): Observable<ListResponse<DiscoveredKey>> {
+    let params = new HttpParams().set('limit', String(filter.limit ?? 300));
     filter.state?.forEach((s) => (params = params.append('state', s)));
     if (filter.target_id) params = params.set('target_id', filter.target_id);
+    if (filter.offset != null) params = params.set('offset', String(filter.offset));
     return this.get<ListResponse<DiscoveredKey>>('/discovered-keys', params);
   }
 

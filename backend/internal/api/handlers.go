@@ -201,10 +201,17 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		Tags:     queryList(r, "tag"),
 		Search:   r.URL.Query().Get("q"),
 		Limit:    queryInt(r, "limit", 100),
-		Offset:   queryInt(r, "offset", 0),
+		Offset:   max(0, queryInt(r, "offset", 0)),
 	}
 	if days := queryInt(r, "expiring_in_days", 0); days > 0 {
 		filter.ExpiringIn = time.Duration(days) * 24 * time.Hour
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("compliant")); raw == "true" {
+		b := true
+		filter.Compliant = &b
+	} else if raw == "false" {
+		b := false
+		filter.Compliant = &b
 	}
 
 	items, err := s.Keys.List(r.Context(), subject, filter)
@@ -212,9 +219,12 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	// Total reflects this page rather than the whole collection; the GUI pages
-	// with limit/offset and does not yet need a full count.
-	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+	total, err := s.Keys.Count(r.Context(), subject, filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapList(items, total))
 }
 
 func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
@@ -422,30 +432,28 @@ func (s *Server) handleListTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := s.Targets.List(r.Context(), store.TargetFilter{
+	filter := store.TargetFilter{
 		TenantID:   subject.TenantID,
 		Kinds:      queryList(r, "kind"),
 		Tags:       queryList(r, "tag"),
+		ScopeTags:  subject.Scopes,
 		Health:     queryList(r, "health"),
 		DriftState: queryList(r, "drift"),
 		Search:     r.URL.Query().Get("q"),
 		Limit:      queryInt(r, "limit", 200),
-		Offset:     queryInt(r, "offset", 0),
-	})
+		Offset:     max(0, queryInt(r, "offset", 0)),
+	}
+	items, err := s.Targets.List(r.Context(), filter)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-
-	// Tag scoping is applied after the query so a scoped user cannot infer the
-	// existence of targets outside their scope from result counts.
-	visible := make([]store.Target, 0, len(items))
-	for _, t := range items {
-		if subject.InScope(t.Tags) {
-			visible = append(visible, t)
-		}
+	total, err := s.Targets.Count(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, wrapList(visible, len(visible)))
+	writeJSON(w, http.StatusOK, wrapList(items, total))
 }
 
 func (s *Server) handleCreateTarget(w http.ResponseWriter, r *http.Request) {
@@ -891,6 +899,7 @@ func parseAuditFilter(r *http.Request, tenantID uuid.UUID, defaultLimit int) (au
 		Since:        since,
 		Until:        until,
 		Limit:        queryInt(r, "limit", defaultLimit),
+		Offset:       max(0, queryInt(r, "offset", 0)),
 		BeforeSeq:    int64(queryInt(r, "before_seq", 0)),
 	}, nil
 }
@@ -913,7 +922,12 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+	total, err := s.Audit.Count(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapList(items, total))
 }
 
 func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
@@ -1050,28 +1064,47 @@ func (s *Server) handleRotateKEK(w http.ResponseWriter, r *http.Request) {
 // ----------------------------------------------------------------- system ---
 
 func (s *Server) handleListConnectors(w http.ResponseWriter, r *http.Request) {
-	kinds := s.Registry.Kinds()
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermTargetRead); err != nil {
+		writeError(w, err)
+		return
+	}
 
-	out := make([]map[string]any, 0, len(kinds))
-	for _, kind := range kinds {
-		conn, err := s.Registry.Get(kind)
-		if err != nil {
-			continue
+	out := []map[string]any{}
+	if s.Registry != nil {
+		kinds := s.Registry.Kinds()
+		out = make([]map[string]any, 0, len(kinds))
+		for _, kind := range kinds {
+			conn, err := s.Registry.Get(kind)
+			if err != nil {
+				continue
+			}
+			entry := map[string]any{
+				"kind":         kind,
+				"capabilities": conn.Capabilities(),
+			}
+			// A connector that describes its settings gets a real form in the
+			// interface instead of a JSON text box.
+			if documented, ok := conn.(connectors.Documented); ok {
+				entry["settings"] = documented.Settings()
+			}
+			out = append(out, entry)
 		}
-		entry := map[string]any{
-			"kind":         kind,
-			"capabilities": conn.Capabilities(),
-		}
-		// A connector that describes its settings gets a real form in the
-		// interface instead of a JSON text box.
-		if documented, ok := conn.(connectors.Documented); ok {
-			entry["settings"] = documented.Settings()
-		}
-		out = append(out, entry)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connectors": out,
+		"algorithms": keys.SupportedAlgorithms(),
+	})
+}
+
+func (s *Server) handleListAlgorithms(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermKeyRead); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
 		"algorithms": keys.SupportedAlgorithms(),
 	})
 }

@@ -396,8 +396,16 @@ func (s *Rotations) GetRotation(ctx context.Context, tenantID, id uuid.UUID) (*R
 
 // ListRotations returns rotations newest first.
 func (s *Rotations) ListRotations(ctx context.Context, tenantID uuid.UUID, states []string, limit int) ([]Rotation, error) {
+	return s.ListRotationsPage(ctx, tenantID, states, limit, 0)
+}
+
+// ListRotationsPage returns a paginated slice of rotations newest first.
+func (s *Rotations) ListRotationsPage(ctx context.Context, tenantID uuid.UUID, states []string, limit, offset int) ([]Rotation, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
 	}
 
 	query := `SELECT ` + rotationColumns + ` FROM rotations WHERE tenant_id = $1`
@@ -408,6 +416,8 @@ func (s *Rotations) ListRotations(ctx context.Context, tenantID uuid.UUID, state
 	}
 	args = append(args, limit)
 	query += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
+	args = append(args, offset)
+	query += fmt.Sprintf(" OFFSET $%d", len(args))
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -424,6 +434,21 @@ func (s *Rotations) ListRotations(ctx context.Context, tenantID uuid.UUID, state
 		out = append(out, *r)
 	}
 	return out, rows.Err()
+}
+
+// CountRotations returns the total number of rotations matching the filter.
+func (s *Rotations) CountRotations(ctx context.Context, tenantID uuid.UUID, states []string) (int, error) {
+	query := `SELECT count(*) FROM rotations WHERE tenant_id = $1`
+	args := []any{tenantID}
+	if len(states) > 0 {
+		args = append(args, states)
+		query += fmt.Sprintf(" AND state = ANY($%d)", len(args))
+	}
+	var n int
+	if err := s.pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: counting rotations: %w", err)
+	}
+	return n, nil
 }
 
 // SetRotationState advances a rotation, refusing a transition the machine does

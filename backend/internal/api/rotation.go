@@ -17,13 +17,22 @@ import (
 // --------------------------------------------------------------- rotations ---
 
 func (s *Server) handleListRotations(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Rotation.List(r.Context(), subjectFrom(r.Context()),
-		queryList(r, "state"), queryInt(r, "limit", 50))
+	subject := subjectFrom(r.Context())
+	states := queryList(r, "state")
+	limit := queryInt(r, "limit", 50)
+	offset := max(0, queryInt(r, "offset", 0))
+
+	items, err := s.Rotation.ListPage(r.Context(), subject, states, limit, offset)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+	total, err := s.Rotation.Count(r.Context(), subject, states)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapList(items, total))
 }
 
 func (s *Server) handleGetRotation(w http.ResponseWriter, r *http.Request) {

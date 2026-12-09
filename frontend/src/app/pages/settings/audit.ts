@@ -9,6 +9,7 @@ import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Clipboard } from '../../shared/clipboard';
+import { Pager } from '../../shared/pager';
 import type { AuditEvent, ChainVerification } from '../../core/models';
 
 const AUDIT_ACTIONS = [
@@ -37,7 +38,7 @@ const RESOURCE_TYPES = [
 
 @Component({
   selector: 'skm-audit',
-  imports: [Alerts, DatePipe, FormsModule, JsonPipe],
+  imports: [Alerts, DatePipe, FormsModule, JsonPipe, Pager],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .toolbar { display: flex; gap: 0.6rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
@@ -73,22 +74,22 @@ const RESOURCE_TYPES = [
 
     <div class="toolbar">
       <input type="search" placeholder="Actor…" [ngModel]="actorFilter()" (ngModelChange)="onActorChange($event)" name="audit-actor" />
-      <select [ngModel]="actionFilter()" (ngModelChange)="actionFilter.set($event); reload()" name="audit-action" style="max-width: 185px;">
+      <select [ngModel]="actionFilter()" (ngModelChange)="actionFilter.set($event); onFilterChange()" name="audit-action" style="max-width: 185px;">
         <option value="">All actions</option>
         @for (a of actions; track a) { <option [value]="a">{{ a }}</option> }
       </select>
-      <select [ngModel]="resourceFilter()" (ngModelChange)="resourceFilter.set($event); reload()" name="audit-resource" style="max-width: 165px;">
+      <select [ngModel]="resourceFilter()" (ngModelChange)="resourceFilter.set($event); onFilterChange()" name="audit-resource" style="max-width: 165px;">
         <option value="">All resources</option>
         @for (r of resourceTypes; track r) { <option [value]="r">{{ r }}</option> }
       </select>
-      <select [ngModel]="outcomeFilter()" (ngModelChange)="outcomeFilter.set($event); reload()" name="audit-outcome" style="max-width: 150px;">
+      <select [ngModel]="outcomeFilter()" (ngModelChange)="outcomeFilter.set($event); onFilterChange()" name="audit-outcome" style="max-width: 150px;">
         <option value="">All outcomes</option>
         <option value="success">success</option>
         <option value="failure">failure</option>
         <option value="denied">denied</option>
       </select>
-      <input type="date" aria-label="From date" title="From date" [ngModel]="sinceFilter()" (ngModelChange)="sinceFilter.set($event); reload()" name="audit-since" />
-      <input type="date" aria-label="To date" title="To date" [ngModel]="untilFilter()" (ngModelChange)="untilFilter.set($event); reload()" name="audit-until" />
+      <input type="date" aria-label="From date" title="From date" [ngModel]="sinceFilter()" (ngModelChange)="sinceFilter.set($event); onFilterChange()" name="audit-since" />
+      <input type="date" aria-label="To date" title="To date" [ngModel]="untilFilter()" (ngModelChange)="untilFilter.set($event); onFilterChange()" name="audit-until" />
       @if (hasFilters()) {
         <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
       }
@@ -151,6 +152,7 @@ const RESOURCE_TYPES = [
             </tbody>
           </table>
         </div>
+        <skm-pager [total]="total()" [limit]="pageSize" [offset]="offset()" (offsetChange)="onPageChange($event)" />
       }
     </div>
   `,
@@ -165,6 +167,9 @@ export class AuditPage implements OnInit {
   private listSub?: Subscription;
 
   protected readonly events = signal<AuditEvent[]>([]);
+  protected readonly pageSize = 50;
+  protected readonly offset = signal(0);
+  protected readonly total = signal(0);
   protected readonly chain = signal<ChainVerification | null>(null);
   protected readonly expanded = signal<number | null>(null);
   protected readonly loading = signal(true);
@@ -194,13 +199,21 @@ export class AuditPage implements OnInit {
   ngOnInit(): void {
     this.actorChanged
       .pipe(debounceTime(250), takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.reload());
+      .subscribe(() => {
+        this.offset.set(0);
+        this.reload();
+      });
     this.reload();
   }
 
   protected onActorChange(value: string): void {
     this.actorFilter.set(value);
     this.actorChanged.next();
+  }
+
+  protected onFilterChange(): void {
+    this.offset.set(0);
+    this.reload();
   }
 
   protected clearFilters(): void {
@@ -210,6 +223,12 @@ export class AuditPage implements OnInit {
     this.outcomeFilter.set('');
     this.sinceFilter.set('');
     this.untilFilter.set('');
+    this.offset.set(0);
+    this.reload();
+  }
+
+  protected onPageChange(nextOffset: number): void {
+    this.offset.set(nextOffset);
     this.reload();
   }
 
@@ -229,14 +248,19 @@ export class AuditPage implements OnInit {
     this.listSub?.unsubscribe();
     if (!this.auth.can('audit.read')) {
       this.events.set([]);
+      this.total.set(0);
       this.loading.set(false);
       return;
     }
     this.loading.set(true);
     this.error.set(null);
-    this.listSub = this.api.listAudit(this.currentFilter(200)).subscribe({
+    this.listSub = this.api.listAudit({
+      ...this.currentFilter(this.pageSize),
+      offset: this.offset(),
+    }).subscribe({
       next: (r) => {
         this.events.set(r.items);
+        this.total.set(r.total);
         this.loading.set(false);
       },
       error: (err: Error) => {

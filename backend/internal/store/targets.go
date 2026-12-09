@@ -153,6 +153,7 @@ type TargetFilter struct {
 	TenantID   uuid.UUID
 	Kinds      []string
 	Tags       []string
+	ScopeTags  []string
 	Health     []string
 	DriftState []string
 	Enabled    *bool
@@ -162,17 +163,14 @@ type TargetFilter struct {
 	Offset     int
 }
 
-// List returns targets matching the filter, by name.
-func (s *Targets) List(ctx context.Context, f TargetFilter) ([]Target, error) {
-	if f.TenantID == uuid.Nil {
-		f.TenantID = DefaultTenantID
-	}
-	if f.Limit <= 0 || f.Limit > 1000 {
-		f.Limit = 200
+func targetFilterWhere(f TargetFilter) (string, []any) {
+	tenantID := f.TenantID
+	if tenantID == uuid.Nil {
+		tenantID = DefaultTenantID
 	}
 
-	q := `SELECT ` + targetColumns + ` FROM targets WHERE tenant_id = $1`
-	args := []any{f.TenantID}
+	q := ` WHERE tenant_id = $1`
+	args := []any{tenantID}
 
 	add := func(clause string, val any) {
 		args = append(args, val)
@@ -184,6 +182,9 @@ func (s *Targets) List(ctx context.Context, f TargetFilter) ([]Target, error) {
 	}
 	if len(f.Tags) > 0 {
 		add(" AND tags && $%d", f.Tags)
+	}
+	if len(f.ScopeTags) > 0 {
+		add(" AND tags && $%d", f.ScopeTags)
 	}
 	if len(f.Health) > 0 {
 		add(" AND health = ANY($%d)", f.Health)
@@ -201,10 +202,23 @@ func (s *Targets) List(ctx context.Context, f TargetFilter) ([]Target, error) {
 		args = append(args, "%"+strings.ToLower(search)+"%")
 		q += fmt.Sprintf(" AND (lower(name) LIKE $%d OR lower(address) LIKE $%d)", len(args), len(args))
 	}
+	return q, args
+}
 
+// List returns targets matching the filter, by name.
+func (s *Targets) List(ctx context.Context, f TargetFilter) ([]Target, error) {
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where, args := targetFilterWhere(f)
 	args = append(args, f.Limit)
-	q += fmt.Sprintf(" ORDER BY name ASC LIMIT $%d", len(args))
-	args = append(args, f.Offset)
+	q := `SELECT ` + targetColumns + ` FROM targets` + where + fmt.Sprintf(" ORDER BY name ASC LIMIT $%d", len(args))
+	args = append(args, offset)
 	q += fmt.Sprintf(" OFFSET $%d", len(args))
 
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -222,6 +236,16 @@ func (s *Targets) List(ctx context.Context, f TargetFilter) ([]Target, error) {
 		out = append(out, *t)
 	}
 	return out, rows.Err()
+}
+
+// Count returns how many targets match a TargetFilter, for pagination totals.
+func (s *Targets) Count(ctx context.Context, f TargetFilter) (int, error) {
+	where, args := targetFilterWhere(f)
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM targets`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: counting targets: %w", err)
+	}
+	return n, nil
 }
 
 // Update changes a target's mutable fields.

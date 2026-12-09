@@ -378,6 +378,15 @@ func (s *KeyService) List(ctx context.Context, subject *authz.Subject, f store.K
 	return s.keys.List(ctx, f)
 }
 
+// Count returns the total number of keys matching a filter, for pagination.
+func (s *KeyService) Count(ctx context.Context, subject *authz.Subject, f store.KeyFilter) (int, error) {
+	if err := subject.Require(authz.PermKeyRead); err != nil {
+		return 0, err
+	}
+	f.TenantID = subject.TenantID
+	return s.keys.CountFiltered(ctx, f)
+}
+
 // Update changes a key's metadata.
 func (s *KeyService) Update(ctx context.Context, subject *authz.Subject, id uuid.UUID, name, description string, tags []string, expiresAt *time.Time) (*store.Key, error) {
 	if err := subject.Require(authz.PermKeyWrite); err != nil {

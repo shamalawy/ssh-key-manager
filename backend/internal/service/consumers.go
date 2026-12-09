@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -50,6 +51,59 @@ func NewConsumerService(c *store.Consumers, k *store.Keys, keySvc *KeyService, r
 func (s *ConsumerService) WithRemoteDelivery(t *store.Targets, c *store.Credentials, v *vault.Vault) *ConsumerService {
 	s.targets, s.credentials, s.vault = t, c, v
 	return s
+}
+
+// WithVault sets the vault used to seal HTTP consumer tokens.
+func (s *ConsumerService) WithVault(v *vault.Vault) *ConsumerService {
+	s.vault = v
+	return s
+}
+
+func (s *ConsumerService) vaultOrKeyVault() *vault.Vault {
+	if s.vault != nil {
+		return s.vault
+	}
+	if s.keySvc != nil {
+		return s.keySvc.vault
+	}
+	return nil
+}
+
+func consumerSecretKind(kind string) bool {
+	switch kind {
+	case store.ConsumerVaultKV, store.ConsumerK8sSecret, store.ConsumerWebhook:
+		return true
+	default:
+		return false
+	}
+}
+
+func extractConsumerToken(kind string, cfg map[string]any) (map[string]any, string, bool) {
+	sanitized := maps.Clone(cfg)
+	if sanitized == nil {
+		sanitized = map[string]any{}
+	}
+	if !consumerSecretKind(kind) {
+		return sanitized, "", false
+	}
+	tok, _ := sanitized["token"].(string)
+	delete(sanitized, "token")
+	if strings.TrimSpace(tok) == "" {
+		return sanitized, "", false
+	}
+	return sanitized, tok, true
+}
+
+func redactConsumer(c *store.Consumer) {
+	if c == nil || !consumerSecretKind(c.Kind) || c.Config == nil {
+		return
+	}
+	if tok, ok := c.Config["token"].(string); ok {
+		if strings.TrimSpace(tok) != "" {
+			c.HasSecret = true
+		}
+		delete(c.Config, "token")
+	}
 }
 
 // remoteFor resolves the machine a consumer delivers to.
@@ -147,11 +201,33 @@ func (s *ConsumerService) Create(ctx context.Context, subject *authz.Subject, c 
 		return nil, fmt.Errorf("%w: key %s", authz.ErrOutOfScope, key.Name)
 	}
 
+	if c.ID == uuid.Nil {
+		c.ID = uuid.New()
+	}
 	c.TenantID = subject.TenantID
-	created, err := s.consumers.Create(ctx, c)
+
+	sanitizedCfg, rawToken, supplied := extractConsumerToken(c.Kind, c.Config)
+	c.Config = sanitizedCfg
+
+	var sealed *vault.Sealed
+	if supplied {
+		v := s.vaultOrKeyVault()
+		if v == nil {
+			return nil, vault.ErrSealed
+		}
+		secret := []byte(rawToken)
+		defer vault.Zero(secret)
+		sealed, err = v.Encrypt(secret, []byte(c.ID.String()))
+		if err != nil {
+			return nil, fmt.Errorf("service: sealing consumer token: %w", err)
+		}
+	}
+
+	created, err := s.consumers.Create(ctx, c, sealed)
 	if err != nil {
 		return nil, err
 	}
+	redactConsumer(created)
 
 	s.record(ctx, subject, audit.Event{
 		Action:       audit.ActionConsumerAdd,
@@ -169,7 +245,14 @@ func (s *ConsumerService) List(ctx context.Context, subject *authz.Subject, keyI
 	if err := subject.Require(authz.PermKeyRead); err != nil {
 		return nil, err
 	}
-	return s.consumers.List(ctx, subject.TenantID, keyID)
+	items, err := s.consumers.List(ctx, subject.TenantID, keyID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		redactConsumer(&items[i])
+	}
+	return items, nil
 }
 
 // Get returns a single configured sink.
@@ -177,7 +260,12 @@ func (s *ConsumerService) Get(ctx context.Context, subject *authz.Subject, id uu
 	if err := subject.Require(authz.PermKeyRead); err != nil {
 		return nil, err
 	}
-	return s.consumers.Get(ctx, subject.TenantID, id)
+	c, err := s.consumers.Get(ctx, subject.TenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	redactConsumer(c)
+	return c, nil
 }
 
 // Update modifies a sink's name, configuration, or enabled flag.
@@ -206,17 +294,60 @@ func (s *ConsumerService) Update(ctx context.Context, subject *authz.Subject, id
 		}
 		c.Name = trimmed
 	}
+
+	legacySanitized, legacyToken, hasLegacy := extractConsumerToken(c.Kind, c.Config)
+	c.Config = legacySanitized
+
+	var replaceSecret bool
+	var sealed *vault.Sealed
+
 	if config != nil {
-		c.Config = MergeConsumerConfig(c.Kind, c.Config, config)
+		sanitizedCfg, rawToken, supplied := extractConsumerToken(c.Kind, config)
+		c.Config = sanitizedCfg
+		if supplied {
+			v := s.vaultOrKeyVault()
+			if v == nil {
+				return nil, vault.ErrSealed
+			}
+			secret := []byte(rawToken)
+			defer vault.Zero(secret)
+			sealed, err = v.Encrypt(secret, []byte(c.ID.String()))
+			if err != nil {
+				return nil, fmt.Errorf("service: sealing consumer token: %w", err)
+			}
+			replaceSecret = true
+		} else if hasLegacy && !c.HasSecret {
+			if v := s.vaultOrKeyVault(); v != nil && v.CurrentVersion() > 0 {
+				secret := []byte(legacyToken)
+				defer vault.Zero(secret)
+				sealed, err = v.Encrypt(secret, []byte(c.ID.String()))
+				if err != nil {
+					return nil, fmt.Errorf("service: sealing consumer token: %w", err)
+				}
+				replaceSecret = true
+			}
+		}
+	} else if hasLegacy && !c.HasSecret {
+		if v := s.vaultOrKeyVault(); v != nil && v.CurrentVersion() > 0 {
+			secret := []byte(legacyToken)
+			defer vault.Zero(secret)
+			sealed, err = v.Encrypt(secret, []byte(c.ID.String()))
+			if err != nil {
+				return nil, fmt.Errorf("service: sealing consumer token: %w", err)
+			}
+			replaceSecret = true
+		}
 	}
+
 	if enabled != nil {
 		c.Enabled = *enabled
 	}
 
-	updated, err := s.consumers.Update(ctx, c)
+	updated, err := s.consumers.Update(ctx, c, replaceSecret, sealed)
 	if err != nil {
 		return nil, err
 	}
+	redactConsumer(updated)
 
 	s.record(ctx, subject, audit.Event{
 		Action:       audit.ActionConsumerUpdate,
@@ -359,13 +490,36 @@ func (s *ConsumerService) deliver(ctx context.Context, subject *authz.Subject, c
 		defer vault.Zero(remote.PrivateKey)
 	}
 
+	deliveryCfg := maps.Clone(c.Config)
+	if deliveryCfg == nil {
+		deliveryCfg = map[string]any{}
+	}
+	if consumerSecretKind(c.Kind) {
+		sealed, err := s.consumers.LoadSecret(ctx, subject.TenantID, c.ID)
+		if err == nil {
+			v := s.vaultOrKeyVault()
+			if v == nil {
+				return vault.ErrSealed
+			}
+			plain, err := v.Decrypt(sealed, []byte(c.ID.String()))
+			if err != nil {
+				return fmt.Errorf("service: decrypting token for %q: %w", c.Name, err)
+			}
+			deliveryCfg["token"] = string(plain)
+			vault.Zero(plain)
+			defer delete(deliveryCfg, "token")
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+
 	deliverErr := sink.Deliver(ctx, consumers.Delivery{
 		ConsumerName: c.Name,
 		KeyName:      key.Name,
 		Fingerprint:  key.Fingerprint,
 		PublicKey:    key.PublicKey,
 		PrivatePEM:   privatePEM,
-		Config:       c.Config,
+		Config:       deliveryCfg,
 		Remote:       remote,
 	})
 
