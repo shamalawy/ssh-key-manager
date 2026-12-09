@@ -3,6 +3,7 @@ import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
 import { Api } from '../../core/api';
+import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
 import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
@@ -29,11 +30,15 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
     <div class="card" style="margin-bottom: 1.4rem;">
       <div class="card-header">
         <h2>Servers</h2>
-        <button type="button" (click)="scan()" [disabled]="busy()">
-          @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Scanning…' : 'Check the fleet' }}
-        </button>
+        @if (auth.can('reconcile.run')) {
+          <button type="button" (click)="scan()" [disabled]="busy()">
+            @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Scanning…' : 'Check the fleet' }}
+          </button>
+        }
       </div>
-      @if (targets().length) {
+      @if (loadingTargets()) {
+        <div class="empty"><span class="spinner"></span> Loading servers…</div>
+      } @else if (targets().length) {
         <div class="table-wrap">
           <table>
             <thead>
@@ -52,9 +57,11 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
                   <td class="small faint">{{ t.last_reconciled_at ? (t.last_reconciled_at | date:'MMM d, HH:mm') : '—' }}</td>
                   <td class="small">{{ reconcileLabel(t.reconcile_mode) }}</td>
                   <td>
-                    <button class="ghost sm" type="button" [disabled]="busyId() === t.id" (click)="checkServer(t)">
-                      @if (busyId() === t.id) { <span class="spinner"></span> } Check now
-                    </button>
+                    @if (auth.can('reconcile.run')) {
+                      <button class="ghost sm" type="button" [disabled]="busyId() === t.id" (click)="checkServer(t)">
+                        @if (busyId() === t.id) { <span class="spinner"></span> } Check now
+                      </button>
+                    }
                   </td>
                 </tr>
               }
@@ -62,7 +69,7 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
           </table>
         </div>
       } @else {
-        <div class="empty">Loading servers…</div>
+        <div class="empty">No servers registered yet.</div>
       }
     </div>
 
@@ -96,12 +103,16 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
                   <td class="small faint">{{ d.first_seen_at | date: 'short' }}</td>
                   <td style="text-align: right; white-space: nowrap;">
                     @if (d.state === 'unmanaged') {
-                      <button class="sm" type="button" (click)="adopt(d)" [disabled]="busyId() !== null">
-                        @if (busyId() === d.id) { <span class="spinner"></span> } Adopt
-                      </button>
-                      <button class="ghost sm" type="button" (click)="ignore(d)" [disabled]="busyId() !== null">
-                        @if (busyId() === d.id) { <span class="spinner"></span> } Ignore
-                      </button>
+                      @if (auth.can('key.adopt')) {
+                        <button class="sm" type="button" (click)="adopt(d)" [disabled]="busyId() !== null">
+                          @if (busyId() === d.id) { <span class="spinner"></span> } Adopt
+                        </button>
+                      }
+                      @if (auth.can('target.write')) {
+                        <button class="ghost sm" type="button" (click)="ignore(d)" [disabled]="busyId() !== null">
+                          @if (busyId() === d.id) { <span class="spinner"></span> } Ignore
+                        </button>
+                      }
                     }
                   </td>
                 </tr>
@@ -109,9 +120,13 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
             </tbody>
           </table>
         </div>
+      } @else if (loadingDiscovered()) {
+        <div class="empty"><span class="spinner"></span> Loading…</div>
       } @else {
         <div class="empty">
-          Nothing found. Check the fleet to read the servers' keys back.
+          {{ filter()
+            ? 'No ' + filter() + ' keys found.'
+            : 'Nothing found. Check the fleet to read the servers\' keys back.' }}
         </div>
       }
     </div>
@@ -119,10 +134,13 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
 })
 export class FleetHealthPage implements OnInit, OnDestroy {
   private readonly api = inject(Api);
+  protected readonly auth = inject(Auth);
   private readonly confirm = inject(Confirm);
 
   protected readonly discovered = signal<DiscoveredKey[]>([]);
   protected readonly targets = signal<Target[]>([]);
+  protected readonly loadingTargets = signal(true);
+  protected readonly loadingDiscovered = signal(true);
   protected readonly lastScan = signal<ReconcileResult | null>(null);
   protected readonly filter = signal('unmanaged');
   protected readonly error = signal<string | null>(null);
@@ -143,10 +161,6 @@ export class FleetHealthPage implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.refresh();
-    this.api.listTargets().subscribe({
-      next: (res) => this.targets.set(res.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
   }
 
   ngOnDestroy(): void {
@@ -160,13 +174,27 @@ export class FleetHealthPage implements OnInit, OnDestroy {
 
   protected refresh(): void {
     const state = this.filter();
+    this.loadingDiscovered.set(true);
     this.api.listDiscovered(state ? { state: [state] } : {}).subscribe({
-      next: (res) => this.discovered.set(res.items),
-      error: (err: Error) => this.error.set(err.message),
+      next: (res) => {
+        this.discovered.set(res.items);
+        this.loadingDiscovered.set(false);
+      },
+      error: (err: Error) => {
+        this.error.set(err.message);
+        this.loadingDiscovered.set(false);
+      },
     });
+    this.loadingTargets.set(true);
     this.api.listTargets().subscribe({
-      next: (res) => this.targets.set(res.items),
-      error: (err: Error) => this.error.set(err.message),
+      next: (res) => {
+        this.targets.set(res.items);
+        this.loadingTargets.set(false);
+      },
+      error: (err: Error) => {
+        this.error.set(err.message);
+        this.loadingTargets.set(false);
+      },
     });
   }
 

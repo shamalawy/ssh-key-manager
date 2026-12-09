@@ -180,10 +180,30 @@ func (s *ConsumerService) Delete(ctx context.Context, subject *authz.Subject, id
 
 // Rebind points a consumer at a new key and delivers it.
 //
-// The order matters: deliver first, record second. A consumer recorded as
-// holding a key it never received would let a rotation retire the old one and
-// break it.
+// Requires key.reveal because rebinding pushes private key material to the
+// consumer immediately.
 func (s *ConsumerService) Rebind(ctx context.Context, subject *authz.Subject, consumerID, keyID uuid.UUID) error {
+	if err := subject.Require(authz.PermKeyReveal); err != nil {
+		return err
+	}
+	return s.rebind(ctx, subject, consumerID, keyID)
+}
+
+// RebindForRotation updates an existing consumer to the newly staged rotation
+// key. It requires rotation.execute instead of blanket key.reveal so operators
+// can run rotations across already-configured consumers without full key-reveal
+// privileges.
+func (s *ConsumerService) RebindForRotation(ctx context.Context, subject *authz.Subject, consumerID, keyID uuid.UUID) error {
+	if err := subject.Require(authz.PermRotationExecute); err != nil {
+		return err
+	}
+	return s.rebind(ctx, subject, consumerID, keyID)
+}
+
+// rebind delivers first and records the binding second, so a consumer
+// recorded as holding a key it never received never lets a rotation retire the
+// old key and break it.
+func (s *ConsumerService) rebind(ctx context.Context, subject *authz.Subject, consumerID, keyID uuid.UUID) error {
 	c, err := s.consumers.Get(ctx, subject.TenantID, consumerID)
 	if err != nil {
 		return err

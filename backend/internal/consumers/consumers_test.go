@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -213,5 +216,90 @@ func TestValidateDestination(t *testing.T) {
 				t.Fatalf("ValidateDestination() err = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestHTTPSinksDoNotLeakEchoedPrivateKeyInErrors(t *testing.T) {
+	sentinel := "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-ECHO-CHECK\n-----END OPENSSH PRIVATE KEY-----"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("upstream echoed: " + sentinel))
+	}))
+	defer srv.Close()
+
+	reg := NewRegistryWithPolicy(netguard.Policy{
+		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+
+	cases := []struct {
+		kind   string
+		config map[string]any
+	}{
+		{
+			kind:   "webhook",
+			config: map[string]any{"url": srv.URL, "allow_insecure": true},
+		},
+		{
+			kind:   "vault_kv",
+			config: map[string]any{"address": srv.URL, "path": "ssh/keys/ci", "token": "vault-token", "allow_insecure": true},
+		},
+		{
+			kind:   "kubernetes_secret",
+			config: map[string]any{"api_server": srv.URL, "namespace": "default", "secret_name": "deploy-key", "token": "k8s-token", "allow_insecure": true},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.kind, func(t *testing.T) {
+			sink, err := reg.Get(tc.kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = sink.Deliver(context.Background(), Delivery{
+				ConsumerName: "echo-" + tc.kind,
+				KeyName:      "ci-key",
+				Fingerprint:  "SHA256:abc",
+				PublicKey:    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test",
+				PrivatePEM:   []byte(sentinel),
+				Config:       tc.config,
+			})
+			if err == nil {
+				t.Fatalf("expected error on HTTP 500, got nil")
+			}
+			if strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), "SECRET-ECHO-CHECK") {
+				t.Fatalf("%s error leaked response body / secret: %v", tc.kind, err)
+			}
+		})
+	}
+}
+
+func TestFileDropAcceptsBoolWritePublic(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "id_ed25519")
+	pubLine := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA filedrop-test"
+
+	sink := &FileDrop{}
+	if err := sink.Deliver(context.Background(), Delivery{
+		ConsumerName: "local-drop",
+		KeyName:      "drop-key",
+		PublicKey:    pubLine,
+		PrivatePEM:   []byte("KEY-BYTES\n"),
+		Config: map[string]any{
+			"path":         keyPath,
+			"write_public": true,
+		},
+	}); err != nil {
+		t.Fatalf("FileDrop.Deliver() error: %v", err)
+	}
+
+	if _, err := os.Stat(keyPath); err != nil {
+		t.Fatalf("private key file missing: %v", err)
+	}
+	gotPub, err := os.ReadFile(keyPath + ".pub")
+	if err != nil {
+		t.Fatalf("public key file missing: %v", err)
+	}
+	if strings.TrimSpace(string(gotPub)) != pubLine {
+		t.Fatalf("public key = %q, want %q", strings.TrimSpace(string(gotPub)), pubLine)
 	}
 }

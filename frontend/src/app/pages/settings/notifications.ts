@@ -2,26 +2,11 @@ import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@ang
 import { FormsModule } from '@angular/forms';
 
 import { Api } from '../../core/api';
+import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
+import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import type { Webhook, WebhookDelivery } from '../../core/models';
-
-/**
- * Shared utility for clipboard operations.
- * Encapsulates the common logic for copying text to clipboard with callbacks.
- * Can be extracted to a shared service if needed by multiple components.
- */
-function writeToClipboard(
-  text: string,
-  message: string,
-  onSuccess: (msg: string) => void,
-  onError: (msg: string) => void
-): void {
-  navigator.clipboard.writeText(text).then(
-    () => onSuccess(message),
-    () => onError('The browser refused clipboard access; select and copy by hand.'),
-  );
-}
 
 @Component({
   selector: 'skm-notification-settings',
@@ -61,28 +46,30 @@ function writeToClipboard(
           indefinitely. Verify it before trusting the payload.
         </p>
 
-        <div class="grid cols-2">
-          <label>Name <input [(ngModel)]="hookName" placeholder="ops-slack-bridge" /></label>
-          <label>URL <input [(ngModel)]="hookUrl" placeholder="https://hooks.example.com/skm" /></label>
-        </div>
-
-        <div style="margin: 0.6rem 0;">
-          <span class="label small faint">Events (none selected means every event)</span>
-          <div class="event-tags">
-            @for (e of eventTypes(); track e) {
-              <button type="button" class="tag tag-toggle"
-                      [class.selected]="hookEvents.has(e)"
-                      [attr.aria-pressed]="hookEvents.has(e)"
-                      (click)="toggleEvent(e)">{{ e }}</button>
-            }
+        @if (auth.can('webhook.write')) {
+          <div class="grid cols-2">
+            <label>Name <input [(ngModel)]="hookName" placeholder="ops-slack-bridge" /></label>
+            <label>URL <input [(ngModel)]="hookUrl" placeholder="https://hooks.example.com/skm" /></label>
           </div>
-        </div>
 
-        <div class="actions">
-          <button class="primary" type="button" (click)="createWebhook()" [disabled]="!hookName || !hookUrl || busy()">
-            @if (busy()) { <span class="spinner"></span> } Add notification
-          </button>
-        </div>
+          <div style="margin: 0.6rem 0;">
+            <span class="label small faint">Events (none selected means every event)</span>
+            <div class="event-tags">
+              @for (e of eventTypes(); track e) {
+                <button type="button" class="tag tag-toggle"
+                        [class.selected]="hookEvents.has(e)"
+                        [attr.aria-pressed]="hookEvents.has(e)"
+                        (click)="toggleEvent(e)">{{ e }}</button>
+              }
+            </div>
+          </div>
+
+          <div class="actions">
+            <button class="primary" type="button" (click)="createWebhook()" [disabled]="!hookName || !hookUrl || busy()">
+              @if (busy()) { <span class="spinner"></span> } Add notification
+            </button>
+          </div>
+        }
 
         @if (newSecret(); as secret) {
           <div class="notice warn">
@@ -96,7 +83,9 @@ function writeToClipboard(
           </div>
         }
 
-        @if (webhooks().length) {
+        @if (!auth.can('webhook.read')) {
+          <div class="empty">You do not have permission to view notifications.</div>
+        } @else if (webhooks().length) {
           <div class="table-wrap">
             <table>
               <thead><tr><th>Name</th><th>URL</th><th>Events</th><th></th></tr></thead>
@@ -111,10 +100,12 @@ function writeToClipboard(
                     <td class="small faint" style="max-width: 20rem; overflow: hidden; text-overflow: ellipsis;">{{ w.url }}</td>
                     <td class="small faint">{{ w.events.length ? w.events.length + ' selected' : 'all' }}</td>
                     <td style="text-align: right; white-space: nowrap;">
-                      <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="toggleWebhook(w)">
-                        {{ w.enabled ? 'Disable' : 'Enable' }}
-                      </button>
-                      <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="deleteWebhook(w)">Delete</button>
+                      @if (auth.can('webhook.write')) {
+                        <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="toggleWebhook(w)">
+                          {{ w.enabled ? 'Disable' : 'Enable' }}
+                        </button>
+                        <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="deleteWebhook(w)">Delete</button>
+                      }
                     </td>
                   </tr>
                 }
@@ -137,7 +128,7 @@ function writeToClipboard(
                       </td>
                       <td class="small faint">{{ d.attempts }}</td>
                       <td style="text-align: right;">
-                        @if (d.state !== 'delivered') {
+                        @if (d.state !== 'delivered' && auth.can('webhook.write')) {
                           <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="replay(d)">
                             @if (busyId() === d.id) { <span class="spinner"></span> } Replay
                           </button>
@@ -158,6 +149,8 @@ function writeToClipboard(
 })
 export class NotificationSettings implements OnInit {
   private readonly api = inject(Api);
+  protected readonly auth = inject(Auth);
+  private readonly clipboard = inject(Clipboard);
   private readonly confirmDialog = inject(Confirm);
 
   protected readonly webhooks = signal<Webhook[]>([]);
@@ -175,11 +168,14 @@ export class NotificationSettings implements OnInit {
   protected readonly hookEvents = new Set<string>();
 
   ngOnInit(): void {
-    this.api.eventTypes().subscribe({ next: (res) => this.eventTypes.set(res.events) });
+    if (this.auth.can('webhook.write')) {
+      this.api.eventTypes().subscribe({ next: (res) => this.eventTypes.set(res.events) });
+    }
     this.loadWebhooks();
   }
 
   private loadWebhooks(): void {
+    if (!this.auth.can('webhook.read')) return;
     this.api.listWebhooks().subscribe({
       next: (res) => this.webhooks.set(res.items),
       error: () => { /* a missing permission should not blank the page */ },
@@ -280,6 +276,6 @@ export class NotificationSettings implements OnInit {
   }
 
   protected copyText(text: string, message: string): void {
-    writeToClipboard(text, message, (msg) => this.notice.set(msg), (msg) => this.error.set(msg));
+    void this.clipboard.copy(text, message);
   }
 }

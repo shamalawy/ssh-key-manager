@@ -913,7 +913,7 @@ func (s *Server) handleAuthorizedKeys(w http.ResponseWriter, r *http.Request) {
 // which is the first thing to check when scheduled work has stopped happening.
 func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
 	subject := subjectFrom(r.Context())
-	if err := subject.Require(authz.PermSettingsRead); err != nil {
+	if err := subject.Require(authz.PermJobRead); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -921,15 +921,21 @@ func (s *Server) handleSchedulerStatus(w http.ResponseWriter, r *http.Request) {
 	body := map[string]any{
 		"scheduler_enabled": s.Scheduler != nil,
 		"is_leader":         s.Scheduler != nil && s.Scheduler.IsLeader(),
-		"vault_sealed":      s.Vault.IsSealed(),
-		"kek_version":       s.Vault.CurrentVersion(),
-		"connectors":        s.Registry.Kinds(),
+	}
+	if s.Vault != nil {
+		body["vault_sealed"] = s.Vault.IsSealed()
+		body["kek_version"] = s.Vault.CurrentVersion()
+	}
+	if s.Registry != nil {
+		body["connectors"] = s.Registry.Kinds()
 	}
 	if s.Events != nil {
 		body["event_subscribers"] = s.Events.Bus().Subscribers()
 	}
-	if stats, err := s.Jobs.Stats(r.Context(), subject.TenantID); err == nil {
-		body["jobs"] = stats
+	if s.Jobs != nil {
+		if stats, err := s.Jobs.Stats(r.Context(), subject.TenantID); err == nil {
+			body["jobs"] = stats
+		}
 	}
 
 	writeJSON(w, http.StatusOK, body)

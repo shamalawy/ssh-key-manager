@@ -345,3 +345,27 @@ func TestHandleCreateConsumerValidatesDestination(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleSchedulerStatusPermission(t *testing.T) {
+	s := &Server{}
+
+	// Zero-permission subject is denied (403).
+	emptySub := authz.NewSubject(uuid.New(), uuid.New(), "nobody", nil, nil, nil)
+	rDenied := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	rDenied = rDenied.WithContext(context.WithValue(rDenied.Context(), subjectKey, emptySub))
+	wDenied := httptest.NewRecorder()
+	s.handleSchedulerStatus(wDenied, rDenied)
+	if wDenied.Code != http.StatusForbidden {
+		t.Fatalf("status without job.read = %d, want 403", wDenied.Code)
+	}
+
+	// job.read without settings.read is allowed (200), matching routetable.go.
+	viewer := authz.NewSubject(uuid.New(), uuid.New(), "viewer", []authz.Permission{authz.PermJobRead}, nil, nil)
+	rAllowed := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	rAllowed = rAllowed.WithContext(context.WithValue(rAllowed.Context(), subjectKey, viewer))
+	wAllowed := httptest.NewRecorder()
+	s.handleSchedulerStatus(wAllowed, rAllowed)
+	if wAllowed.Code != http.StatusOK {
+		t.Fatalf("status with job.read = %d, want 200: %s", wAllowed.Code, wAllowed.Body.String())
+	}
+}

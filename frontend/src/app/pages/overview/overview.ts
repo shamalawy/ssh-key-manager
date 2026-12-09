@@ -49,7 +49,15 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
       }
     }
 
-    @if (stats(); as s) {
+    @if (!auth.can('key.read')) {
+      <div class="card">
+        <div class="card-body">
+          <p class="muted" style="margin: 0;">
+            Signed in as <strong>{{ auth.identity()?.user?.username }}</strong>. Use the navigation menu to open the pages your account has access to.
+          </p>
+        </div>
+      </div>
+    } @else if (stats(); as s) {
       @if (showChecklist()) {
         <div class="card" style="margin-bottom: 1.4rem;">
           <div class="card-header row">
@@ -124,7 +132,8 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
           <div class="value">{{ s.targets }}</div>
           <div class="label">Servers</div>
         </a>
-        <a class="stat" [class.attention]="s.expiring_soon > 0" routerLink="/keys">
+        <a class="stat" [class.attention]="s.expiring_soon > 0"
+           routerLink="/keys" [queryParams]="{ filter: 'expiring' }">
           <div class="value">{{ s.expiring_soon }}</div>
           <div class="label">Expiring within 30 days</div>
         </a>
@@ -132,11 +141,13 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
           <div class="value">{{ s.drifted_assignments }}</div>
           <div class="label">Deploys out of sync</div>
         </a>
-        <a class="stat" [class.bad]="s.unreachable_targets > 0" routerLink="/servers">
+        <a class="stat" [class.bad]="s.unreachable_targets > 0"
+           routerLink="/servers" [queryParams]="{ health: 'unreachable' }">
           <div class="value">{{ s.unreachable_targets }}</div>
           <div class="label">Unreachable servers</div>
         </a>
-        <a class="stat" [class.attention]="s.non_compliant_keys > 0" routerLink="/keys">
+        <a class="stat" [class.attention]="s.non_compliant_keys > 0"
+           routerLink="/keys" [queryParams]="{ filter: 'non_compliant' }">
           <div class="value">{{ s.non_compliant_keys }}</div>
           <div class="label">Non-compliant keys</div>
         </a>
@@ -157,7 +168,8 @@ import type { AuditEvent, Assignment, Dashboard as Stats, VaultStatus } from '..
           </a>
         }
         @if (s.jobs_dead !== undefined) {
-          <a class="stat" [class.bad]="s.jobs_dead > 0" routerLink="/settings/jobs">
+          <a class="stat" [class.bad]="s.jobs_dead > 0"
+             routerLink="/settings/jobs" [queryParams]="{ state: 'dead' }">
             <div class="value">{{ s.jobs_dead }}</div>
             <div class="label">
               Jobs that gave up
@@ -251,10 +263,12 @@ export class OverviewPage implements OnInit {
   ngOnInit(): void {
     this.loadHideChecklistFlag();
 
-    this.api.dashboard().subscribe({
-      next: (s) => this.stats.set(s),
-      error: (err: Error) => this.error.set(err.message),
-    });
+    if (this.auth.can('key.read')) {
+      this.api.dashboard().subscribe({
+        next: (s) => this.stats.set(s),
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
     // A sealed vault or a missing permission should not blank the page, so
     // these are best-effort.
     if (this.auth.can('vault.status')) {

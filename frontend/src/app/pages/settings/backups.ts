@@ -36,55 +36,57 @@ import type { Backup, BackupVerification } from '../../core/models';
       stored and cannot be recovered. Losing it means losing the archive.
     </div>
 
-    <div class="card" style="margin-bottom: 1.4rem;">
-      <div class="card-header"><h2>Create an archive</h2></div>
-      <div class="card-body">
-        <div class="grid cols-3">
-          <label>Name <input [(ngModel)]="name" placeholder="before-the-migration" /></label>
-          <label>
-            Contents
-            <select [(ngModel)]="kind">
-              <option value="full">Everything (keys, servers, schedules) — needs a second factor</option>
-              <option value="keys_only">Keys only</option>
-              <option value="metadata">Metadata only — no private keys</option>
-            </select>
-          </label>
-          <label>Keep for (days, 0 = forever) <input type="number" min="0" [(ngModel)]="retainDays" /></label>
-          <label>
-            Passphrase (at least 12 characters)
-            <input type="password" [(ngModel)]="passphrase" autocomplete="new-password" />
-          </label>
-          <label>
-            Confirm passphrase
-            <input type="password" [(ngModel)]="passphraseConfirm" autocomplete="new-password" />
-          </label>
+    @if (auth.can('backup.create')) {
+      <div class="card" style="margin-bottom: 1.4rem;">
+        <div class="card-header"><h2>Create an archive</h2></div>
+        <div class="card-body">
+          <div class="grid cols-3">
+            <label>Name <input [(ngModel)]="name" placeholder="before-the-migration" /></label>
+            <label>
+              Contents
+              <select [(ngModel)]="kind">
+                <option value="full">Everything (keys, servers, schedules) — needs a second factor</option>
+                <option value="keys_only">Keys only</option>
+                <option value="metadata">Metadata only — no private keys</option>
+              </select>
+            </label>
+            <label>Keep for (days, 0 = forever) <input type="number" min="0" [(ngModel)]="retainDays" /></label>
+            <label>
+              Passphrase (at least 12 characters)
+              <input type="password" [(ngModel)]="passphrase" autocomplete="new-password" />
+            </label>
+            <label>
+              Confirm passphrase
+              <input type="password" [(ngModel)]="passphraseConfirm" autocomplete="new-password" />
+            </label>
+          </div>
+
+          @if (passphrase && passphraseConfirm && passphrase !== passphraseConfirm) {
+            <p class="small" style="color: var(--danger);">The passphrases do not match.</p>
+          }
+          @if (passphrase && passphrase.length < 12) {
+            <p class="small" style="color: var(--danger);">Passphrase must be at least 12 characters.</p>
+          }
+
+          @if (needsStepUp()) {
+            <skm-stepup message="This archive will contain every private key SKM holds, so it requires a second factor verified in the last few minutes. Enter a current code and the archive continues."
+                        (verified)="needsStepUp.set(false); runPending()" (cancelled)="needsStepUp.set(false); pending = null; busy.set(false)" />
+          }
+
+          <div class="actions">
+            <button class="primary" type="button" (click)="create()" [disabled]="!canCreate() || busy() || needsStepUp()">
+              @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Working…' : 'Create archive' }}
+            </button>
+          </div>
+
+          <p class="small faint">
+            A full archive requires a recent second factor: exporting every private
+            key is a reveal of every private key, and is gated the same way.
+            "Metadata only" does not, because it contains no key material.
+          </p>
         </div>
-
-        @if (passphrase && passphraseConfirm && passphrase !== passphraseConfirm) {
-          <p class="small" style="color: var(--danger);">The passphrases do not match.</p>
-        }
-        @if (passphrase && passphrase.length < 12) {
-          <p class="small" style="color: var(--danger);">Passphrase must be at least 12 characters.</p>
-        }
-
-        @if (needsStepUp()) {
-          <skm-stepup message="This archive will contain every private key SKM holds, so it requires a second factor verified in the last few minutes. Enter a current code and the archive continues."
-                      (verified)="needsStepUp.set(false); runPending()" (cancelled)="needsStepUp.set(false); pending = null; busy.set(false)" />
-        }
-
-        <div class="actions">
-          <button class="primary" type="button" (click)="create()" [disabled]="!canCreate() || busy() || needsStepUp()">
-            @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Working…' : 'Create archive' }}
-          </button>
-        </div>
-
-        <p class="small faint">
-          A full archive requires a recent second factor: exporting every private
-          key is a reveal of every private key, and is gated the same way.
-          "Metadata only" does not, because it contains no key material.
-        </p>
       </div>
-    </div>
+    }
 
     <div class="card" style="margin-bottom: 1.4rem;">
       <div class="card-header"><h2>Archives</h2></div>
@@ -108,15 +110,21 @@ import type { Backup, BackupVerification } from '../../core/models';
                   <td class="small faint">{{ size(b.size_bytes) }}</td>
                   <td class="small faint">{{ b.created_at | date: 'short' }}</td>
                   <td style="text-align: right; white-space: nowrap;">
-                    <button class="ghost sm" type="button" (click)="verify(b)" [disabled]="busyId() !== null">
-                      @if (busyId() === b.id) { <span class="spinner"></span> } Verify
-                    </button>
-                    <button class="ghost sm" type="button" (click)="restore(b)" [disabled]="busyId() !== null">
-                      @if (busyId() === b.id) { <span class="spinner"></span> } Restore
-                    </button>
-                    <button class="ghost sm" type="button" (click)="remove(b)" [disabled]="busyId() !== null">
-                      @if (busyId() === b.id) { <span class="spinner"></span> } Delete
-                    </button>
+                    @if (auth.can('backup.read')) {
+                      <button class="ghost sm" type="button" (click)="verify(b)" [disabled]="busyId() !== null">
+                        @if (busyId() === b.id) { <span class="spinner"></span> } Verify
+                      </button>
+                    }
+                    @if (auth.can('backup.restore')) {
+                      <button class="ghost sm" type="button" (click)="restore(b)" [disabled]="busyId() !== null">
+                        @if (busyId() === b.id) { <span class="spinner"></span> } Restore
+                      </button>
+                    }
+                    @if (auth.can('backup.create')) {
+                      <button class="ghost sm" type="button" (click)="remove(b)" [disabled]="busyId() !== null">
+                        @if (busyId() === b.id) { <span class="spinner"></span> } Delete
+                      </button>
+                    }
                   </td>
                 </tr>
               }
@@ -177,6 +185,7 @@ import type { Backup, BackupVerification } from '../../core/models';
 })
 export class BackupsPage implements OnInit {
   private readonly api = inject(Api);
+  protected readonly auth = inject(Auth);
   private readonly confirm = inject(Confirm);
 
   protected readonly backups = signal<Backup[]>([]);
@@ -202,6 +211,7 @@ export class BackupsPage implements OnInit {
   }
 
   protected refresh(): void {
+    if (!this.auth.can('backup.read')) return;
     this.api.listBackups().subscribe({
       next: (res) => this.backups.set(res.items),
       error: (err: Error) => this.error.set(err.message),

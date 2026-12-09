@@ -127,7 +127,16 @@ interface TableRow {
                   <table>
                     <thead>
                       <tr>
-                        <th></th>
+                        <th>
+                          <label class="checkbox" style="margin: 0;">
+                            <input type="checkbox"
+                                   [checked]="allRowsSelected()"
+                                   [indeterminate]="someRowsSelected()"
+                                   [disabled]="applyBusy() || filteredRows().length === 0"
+                                   aria-label="Select all visible server logins"
+                                   (change)="toggleAllRows($any($event).target.checked)" />
+                          </label>
+                        </th>
                         <th>Server</th>
                         <th>Login</th>
                         <th>State</th>
@@ -488,7 +497,16 @@ interface TableRow {
                   <table>
                     <thead>
                       <tr>
-                        <th></th>
+                        <th>
+                          <label class="checkbox" style="margin: 0;">
+                            <input type="checkbox"
+                                   [checked]="allConsumersSelected()"
+                                   [indeterminate]="someConsumersSelected()"
+                                   [disabled]="deployClientsBusy() || filteredAllConsumers().length === 0"
+                                   aria-label="Select all visible clients"
+                                   (change)="toggleAllConsumers($any($event).target.checked)" />
+                          </label>
+                        </th>
                         <th>Name</th>
                         <th>Kind</th>
                         <th>Where</th>
@@ -519,8 +537,12 @@ interface TableRow {
                             {{ c.last_delivered_at ? (c.last_delivered_at | date:'MMM d, HH:mm') : 'never' }}
                           </td>
                           <td class="small">
-                            @if (c.last_error) {
+                            @if (!c.enabled) {
+                              <span class="badge neutral">disabled</span>
+                            } @else if (c.last_error) {
                               <span class="badge danger" [title]="c.last_error">{{ shortError(c.last_error) }}</span>
+                            } @else if (!c.last_delivered_at) {
+                              <span class="badge neutral">never delivered</span>
                             } @else {
                               <span class="badge ok">ok</span>
                             }
@@ -535,23 +557,29 @@ interface TableRow {
                   Ticked clients get this key now. Unticking does not remove a key a client already has.
                 </p>
 
-                <div style="margin-top: 1rem;">
-                  <a routerLink="/clients" class="ghost sm" style="display: inline-block; margin-bottom: 0.8rem;">
-                    Add a client
-                  </a>
-                </div>
+                @if (auth.can('key.reveal')) {
+                  <div style="margin-top: 1rem;">
+                    <a routerLink="/clients" class="ghost sm" style="display: inline-block; margin-bottom: 0.8rem;">
+                      Add a client
+                    </a>
+                  </div>
 
-                @if (auth.can('deploy.execute')) {
+                  @if (selectedKey() && !selectedKey()!.has_private_key) {
+                    <div class="notice warn">
+                      SKM only holds the public half of this adopted key, so it cannot be pushed to clients.
+                    </div>
+                  }
+
                   <button class="primary" type="button"
-                          [disabled]="checkedClientCount() === 0 || deployClientsBusy()"
+                          [disabled]="checkedClientCount() === 0 || deployClientsBusy() || !selectedKey()?.has_private_key"
                           (click)="deployClients()">
                     @if (deployClientsBusy()) { <span class="spinner"></span> }
                     Deploy private key to {{ checkedClientCount() }} client{{ checkedClientCount() !== 1 ? 's' : '' }}
                   </button>
                 } @else {
-                  <p class="small faint">
-                    You can view clients but not deploy to them. That needs the
-                    <code>deploy.execute</code> permission.
+                  <p class="small faint" style="margin-top: 1rem;">
+                    You can view clients but not push private keys to them. That needs the
+                    <code>key.reveal</code> permission.
                   </p>
                 }
 
@@ -669,6 +697,17 @@ export class DeployPage implements OnInit {
 
   protected readonly rowChecked = signal<Record<string, boolean>>({});
 
+  protected readonly allRowsSelected = computed(() => {
+    const rows = this.filteredRows();
+    return rows.length > 0 && rows.every((r) => r.checked);
+  });
+
+  protected readonly someRowsSelected = computed(() => {
+    const rows = this.filteredRows();
+    const count = rows.filter((r) => r.checked).length;
+    return count > 0 && count < rows.length;
+  });
+
   protected readonly checkedCount = computed(() => {
     return this.allRows().filter(r => r.checked).length;
   });
@@ -742,6 +781,19 @@ export class DeployPage implements OnInit {
 
   protected readonly checkedClientCount = computed(() => {
     return Object.values(this.effectiveConsumerChecked()).filter(Boolean).length;
+  });
+
+  protected readonly allConsumersSelected = computed(() => {
+    const rows = this.filteredAllConsumers();
+    const eff = this.effectiveConsumerChecked();
+    return rows.length > 0 && rows.every((c) => !!eff[c.id]);
+  });
+
+  protected readonly someConsumersSelected = computed(() => {
+    const rows = this.filteredAllConsumers();
+    const eff = this.effectiveConsumerChecked();
+    const count = rows.filter((c) => !!eff[c.id]).length;
+    return count > 0 && count < rows.length;
   });
 
   protected readonly hasClientDeployResults = computed(() => {
@@ -831,6 +883,16 @@ export class DeployPage implements OnInit {
 
   protected toggleRow(key: string, checked: boolean): void {
     this.rowChecked.update(v => ({ ...v, [key]: checked }));
+    this.previewResults.set({});
+    this.applyResults.set({});
+  }
+
+  protected toggleAllRows(checked: boolean): void {
+    const patch: Record<string, boolean> = {};
+    for (const r of this.filteredRows()) {
+      patch[r.key] = checked;
+    }
+    this.rowChecked.update((v) => ({ ...v, ...patch }));
     this.previewResults.set({});
     this.applyResults.set({});
   }
@@ -1137,19 +1199,40 @@ export class DeployPage implements OnInit {
   }
 
   protected consumerWhereLabel(c: Consumer): string {
-    if (c.kind === 'ssh_file') {
-      try {
-        const config = c.config as Record<string, unknown>;
-        return `${config['username'] ?? '?'}@server:${config['path'] ?? '?'}`;
-      } catch {
-        return '(SSH file)';
+    const config = c.config as Record<string, unknown> | undefined;
+    if (!config) return this.consumerKindLabel(c.kind);
+    switch (c.kind) {
+      case 'ssh_file': {
+        const targetId = config['target_id'] as string | undefined;
+        const serverName =
+          (targetId ? this.targets().find((t) => t.id === targetId)?.name : undefined) ??
+          (targetId ? targetId.slice(0, 8) : 'server');
+        return `${config['username'] ?? '?'}@${serverName}:${config['path'] ?? '?'}`;
       }
+      case 'file_drop':
+      case 'env_export':
+      case 'vault_kv':
+        return (config['path'] as string) || this.consumerKindLabel(c.kind);
+      case 'kubernetes_secret':
+        return `${config['namespace'] ?? 'default'}/${config['secret_name'] ?? config['name'] ?? '?'}`;
+      case 'webhook':
+        return ((config['url'] as string) ?? '—').replace(/^https?:\/\//, '');
+      default:
+        return this.consumerKindLabel(c.kind);
     }
-    return this.consumerKindLabel(c.kind);
   }
 
   protected toggleConsumer(id: string, checked: boolean): void {
     this.consumerChecked.update(v => ({ ...v, [id]: checked }));
+    this.clientDeployResults.set({});
+  }
+
+  protected toggleAllConsumers(checked: boolean): void {
+    const patch: Record<string, boolean> = {};
+    for (const c of this.filteredAllConsumers()) {
+      patch[c.id] = checked;
+    }
+    this.consumerChecked.update((v) => ({ ...v, ...patch }));
     this.clientDeployResults.set({});
   }
 

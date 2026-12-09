@@ -169,6 +169,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; margin: 0; flex: none
 
 .row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
+.row.between { justify-content: space-between; }
 .actions { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin: 0.9rem 0; }
 .grid { display: grid; gap: 1rem; }
 .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }

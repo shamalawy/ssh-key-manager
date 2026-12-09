@@ -843,7 +843,7 @@ func (s *RotationService) stepPromote(ctx context.Context, subject *authz.Subjec
 			logf(fmt.Sprintf("consumer %q is disabled; skipping it", c.Name), nil)
 			continue
 		}
-		if err := s.consumerSvc.Rebind(ctx, subject, c.ID, *r.NewKeyID); err != nil {
+		if err := s.consumerSvc.RebindForRotation(ctx, subject, c.ID, *r.NewKeyID); err != nil {
 			logf(fmt.Sprintf("consumer %q could not be updated: %v", c.Name, err), map[string]any{
 				"consumer": c.Name, "error": err.Error(),
 			})

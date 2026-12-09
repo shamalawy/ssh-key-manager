@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Api } from '../../core/api';
 import type { OpenApiDoc, OpenApiOperation, OpenApiParam } from '../../core/models';
 import { Alerts } from '../../shared/alerts';
+import { Clipboard } from '../../shared/clipboard';
 
 /** One endpoint, flattened out of the OpenAPI document for rendering. */
 interface Endpoint {
@@ -156,7 +157,10 @@ interface Endpoint {
                         </div>
                       }
 
-                      <div class="lbl">Example</div>
+                      <div class="row between" style="margin-top: 0.9rem;">
+                        <div class="lbl" style="margin-top: 0;">Example</div>
+                        <button class="ghost sm" type="button" (click)="clipboard.copy(curl(e), 'curl example copied.')">Copy</button>
+                      </div>
                       <pre>{{ curl(e) }}</pre>
                     </div>
                   }
@@ -173,6 +177,7 @@ interface Endpoint {
 })
 export class ApiDocsPage implements OnInit {
   private readonly api = inject(Api);
+  protected readonly clipboard = inject(Clipboard);
 
   protected readonly doc = signal<OpenApiDoc | null>(null);
   protected readonly error = signal<string | null>(null);

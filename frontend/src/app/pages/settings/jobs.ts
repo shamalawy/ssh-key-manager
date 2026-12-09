@@ -1,7 +1,10 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
+import { ActivatedRoute } from '@angular/router';
 
 import { Api } from '../../core/api';
+import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
 import type { Job, JobLog } from '../../core/models';
@@ -64,7 +67,7 @@ import type { Job, JobLog } from '../../core/models';
                     {{ j.last_error || '' }}
                   </td>
                   <td style="text-align: right;">
-                    @if (j.state === 'queued' || j.state === 'running') {
+                    @if ((j.state === 'queued' || j.state === 'running') && auth.can('job.cancel')) {
                       <button class="ghost sm" type="button" (click)="cancel(j, $event)" [disabled]="busyId() !== null">
                         @if (busyId() === j.id) { <span class="spinner"></span> } Cancel
                       </button>
@@ -108,7 +111,10 @@ import type { Job, JobLog } from '../../core/models';
 })
 export class JobsPage implements OnInit, OnDestroy {
   private readonly api = inject(Api);
+  protected readonly auth = inject(Auth);
   private readonly confirm = inject(Confirm);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
 
   protected readonly jobs = signal<Job[]>([]);
   protected readonly logs = signal<JobLog[]>([]);
@@ -129,7 +135,14 @@ export class JobsPage implements OnInit, OnDestroy {
   private poller?: ReturnType<typeof setInterval>;
 
   ngOnInit(): void {
-    this.refresh();
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const st = params.get('state') ?? '';
+        const allowed = this.stateFilters.some((f) => f.value === st);
+        this.filter.set(allowed ? st : '');
+        this.refresh();
+      });
     this.poller = setInterval(() => this.refresh(), 3000);
   }
 

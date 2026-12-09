@@ -15,6 +15,7 @@ import { filter } from 'rxjs/operators';
 import { Auth } from '../core/auth';
 import { ConfirmHost } from '../shared/confirm';
 import { hasOpenModal, lockBodyScroll, unlockBodyScroll } from '../shared/modal';
+import { ToastHost } from '../shared/toast';
 
 type NavIcon = 'overview' | 'servers' | 'clients' | 'keys' | 'deploy' | 'rotation' | 'settings';
 
@@ -28,7 +29,7 @@ interface NavItem {
 /** Shell is the signed-in frame: navigation, identity, and the routed page. */
 @Component({
   selector: 'skm-shell',
-  imports: [RouterLink, RouterLinkActive, RouterOutlet, ConfirmHost],
+  imports: [RouterLink, RouterLinkActive, RouterOutlet, ConfirmHost, ToastHost],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './shell.scss',
   template: `
@@ -166,6 +167,7 @@ interface NavItem {
         <router-outlet />
       </main>
       <skm-confirm-host />
+      <skm-toast-host />
     </div>
   `,
 })

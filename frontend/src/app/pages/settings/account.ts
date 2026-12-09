@@ -14,6 +14,7 @@ import { FormsModule } from '@angular/forms';
 import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
+import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import type { TotpEnrolment } from '../../core/models';
 
@@ -262,6 +263,7 @@ import type { TotpEnrolment } from '../../core/models';
 })
 export class AccountSettings implements OnInit {
   private readonly api = inject(Api);
+  private readonly clipboard = inject(Clipboard);
   private readonly confirmDialog = inject(Confirm);
   protected readonly auth = inject(Auth);
 
@@ -432,10 +434,7 @@ export class AccountSettings implements OnInit {
   }
 
   protected copyText(text: string, message: string): void {
-    navigator.clipboard.writeText(text).then(
-      () => this.notice.set(message),
-      () => this.error.set('The browser refused clipboard access; select and copy by hand.'),
-    );
+    void this.clipboard.copy(text, message);
   }
 
   protected copyCodes(codes: string[]): void {
@@ -463,13 +462,6 @@ export class AccountSettings implements OnInit {
       '',
     ].join('\n');
 
-    const url = URL.createObjectURL(new Blob([body], { type: 'text/plain' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `skm-recovery-codes-${who}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
-
-    this.notice.set('Recovery codes downloaded.');
+    this.clipboard.downloadText(`skm-recovery-codes-${who}.txt`, body, 'text/plain', 'Recovery codes downloaded.');
   }
 }

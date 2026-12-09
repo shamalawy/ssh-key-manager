@@ -1,10 +1,15 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
+import { Subject, Subscription } from 'rxjs';
+import { debounceTime } from 'rxjs/operators';
 
 import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
+import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
 import { StepUp } from '../../shared/stepup';
@@ -53,18 +58,31 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
 
     <div class="toolbar">
       <input type="search" placeholder="Search name or address…"
-             [(ngModel)]="search" (ngModelChange)="reload()" />
+             [ngModel]="search()" (ngModelChange)="onSearchChange($event)" name="q" />
+      <select [ngModel]="healthFilter()" (ngModelChange)="onHealthChange($event)" name="health" style="max-width: 170px;">
+        <option value="">All health</option>
+        <option value="healthy">healthy</option>
+        <option value="degraded">degraded</option>
+        <option value="unreachable">unreachable</option>
+        <option value="unknown">unknown</option>
+      </select>
+      @if (hasFilters()) {
+        <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
+      }
       <span class="spacer"></span>
       <span class="muted small">{{ targets().length }} server(s)</span>
     </div>
 
     <div class="card">
-      @if (loading()) {
+      @if (!auth.can('target.read')) {
+        <div class="empty">You do not have permission to view servers.</div>
+      } @else if (loading()) {
         <div class="empty"><span class="spinner"></span> Loading…</div>
       } @else if (targets().length === 0) {
         <div class="empty">
-          No servers yet. Add a server, tell SKM how to connect, then add the
-          logins whose authorized_keys it should manage.
+          {{ hasFilters()
+            ? 'No servers match the current filters.'
+            : 'No servers yet. Add a server, tell SKM how to connect, then add the logins whose authorized_keys it should manage.' }}
         </div>
       } @else {
         <div class="table-wrap">
@@ -256,6 +274,18 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
           }
 
           <label>
+            <span class="label">Initial login (optional)</span>
+            <input [(ngModel)]="draft.initialLogin" name="initialLogin" placeholder="deploy" />
+            <span class="hint">Managed authorized_keys login to create immediately. Leave blank to add logins later.</span>
+          </label>
+          @if (draft.initialLogin.trim()) {
+            <label class="checkbox" style="margin: -0.2rem 0 0.4rem;">
+              <input type="checkbox" [(ngModel)]="draft.initialLoginSudo" name="initialLoginSudo" />
+              <span>Use sudo when editing authorized_keys for this login</span>
+            </label>
+          }
+
+          <label>
             <span class="label">Tags</span>
             <input [(ngModel)]="draft.tags" placeholder="prod, web" />
           </label>
@@ -421,6 +451,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
     <!-- Server details ------------------------------------------------- -->
     @if (selected(); as t) {
       <skm-modal [title]="t.name" [wide]="true" (close)="selected.set(null)">
+          @if (detailError(); as message) { <div class="notice error" style="margin-bottom: 1rem;">{{ message }}</div> }
 
           <div class="grid cols-2" style="margin-bottom: 1rem;">
             <div><span class="label small faint">Address</span><div class="mono">{{ t.address }}:{{ t.port }}</div></div>
@@ -548,12 +579,16 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
                       <td class="mono small">{{ d.username }}</td>
                       <td class="small faint">{{ d.first_seen_at | date:'MMM d, HH:mm' }}</td>
                       <td style="text-align: right;">
-                        <button class="sm" type="button" (click)="adoptDiscoveredKey(d)" [disabled]="busyId() !== null">
-                          @if (busyId() === d.id) { <span class="spinner"></span> } Adopt
-                        </button>
-                        <button class="ghost sm" type="button" (click)="ignoreDiscoveredKey(d)" [disabled]="busyId() !== null">
-                          @if (busyId() === d.id) { <span class="spinner"></span> } Ignore
-                        </button>
+                        @if (auth.can('key.adopt')) {
+                          <button class="sm" type="button" (click)="adoptDiscoveredKey(d)" [disabled]="busyId() !== null">
+                            @if (busyId() === d.id) { <span class="spinner"></span> } Adopt
+                          </button>
+                        }
+                        @if (auth.can('target.write')) {
+                          <button class="ghost sm" type="button" (click)="ignoreDiscoveredKey(d)" [disabled]="busyId() !== null">
+                            @if (busyId() === d.id) { <span class="spinner"></span> } Ignore
+                          </button>
+                        }
                       </td>
                     </tr>
                   }
@@ -583,8 +618,14 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
 export class ServerListPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly cdr = inject(ChangeDetectorRef);
+
+  private readonly searchChanged = new Subject<void>();
+  private listSub?: Subscription;
 
   protected readonly targets = signal<Target[]>([]);
   protected readonly credentials = signal<Credential[]>([]);
@@ -600,6 +641,7 @@ export class ServerListPage implements OnInit {
   protected readonly error = signal<string | null>(null);
   protected readonly notice = signal<string | null>(null);
   protected readonly formError = signal<string | null>(null);
+  protected readonly detailError = signal<string | null>(null);
 
   protected readonly creating = signal(false);
   protected readonly editing = signal<Target | null>(null);
@@ -614,7 +656,9 @@ export class ServerListPage implements OnInit {
   /** Connector settings, indexed by kind, as published by the server. */
   protected readonly connectorSettings = signal<Record<string, ConnectorSetting[]>>({});
 
-  protected search = '';
+  protected readonly search = signal('');
+  protected readonly healthFilter = signal('');
+  protected readonly hasFilters = computed(() => Boolean(this.search().trim() || this.healthFilter()));
   protected newPrincipal = '';
   protected newPrincipalSudo = false;
 
@@ -625,6 +669,7 @@ export class ServerListPage implements OnInit {
     connectionSource: 'saved' as 'saved' | 'new',
     newConnUsername: '', newConnAuthType: 'password' as 'password' | 'key',
     newConnSecret: '',
+    initialLogin: '', initialLoginSudo: false,
   };
 
   protected edit = {
@@ -637,24 +682,61 @@ export class ServerListPage implements OnInit {
   protected principalEdit = { username: '', path: '', useSudo: false, enabled: true };
 
   ngOnInit(): void {
-    this.reload();
+    this.searchChanged
+      .pipe(debounceTime(250), takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.reload());
+
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const h = params.get('health') ?? '';
+        this.healthFilter.set(['healthy', 'degraded', 'unreachable', 'unknown'].includes(h) ? h : '');
+        this.reload();
+      });
+
     this.loadCredentials();
-    this.api.connectors().subscribe({
-      next: (r) => {
-        this.connectors.set(r.connectors.map((c: ConnectorInfo) => c.kind));
-        const settings: Record<string, ConnectorSetting[]> = {};
-        for (const c of r.connectors as ConnectorInfo[]) {
-          if (c.settings?.length) settings[c.kind] = c.settings;
-        }
-        this.connectorSettings.set(settings);
-      },
-      error: (err: Error) => this.error.set(err.message),
-    });
+    if (this.auth.can('target.read')) {
+      this.api.connectors().subscribe({
+        next: (r) => {
+          this.connectors.set(r.connectors.map((c: ConnectorInfo) => c.kind));
+          const settings: Record<string, ConnectorSetting[]> = {};
+          for (const c of r.connectors as ConnectorInfo[]) {
+            if (c.settings?.length) settings[c.kind] = c.settings;
+          }
+          this.connectorSettings.set(settings);
+        },
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
+  }
+
+  protected onSearchChange(value: string): void {
+    this.search.set(value);
+    this.searchChanged.next();
+  }
+
+  protected onHealthChange(value: string): void {
+    this.healthFilter.set(value);
+    this.reload();
+  }
+
+  protected clearFilters(): void {
+    this.search.set('');
+    this.healthFilter.set('');
+    this.reload();
   }
 
   protected reload(): void {
+    if (!this.auth.can('target.read')) {
+      this.loading.set(false);
+      return;
+    }
+    this.listSub?.unsubscribe();
     this.loading.set(true);
-    this.api.listTargets({ q: this.search || undefined }).subscribe({
+    this.listSub = this.api.listTargets({
+      q: this.search().trim() || undefined,
+      health: this.healthFilter() || undefined,
+    }).subscribe({
       next: (r) => {
         this.targets.set(r.items);
         this.loading.set(false);
@@ -667,6 +749,7 @@ export class ServerListPage implements OnInit {
   }
 
   private loadCredentials(): void {
+    if (!this.auth.can('credential.read')) return;
     this.api.listCredentials().subscribe({
       next: (r) => this.credentials.set(r.items),
       error: (err: Error) => this.error.set(err.message),
@@ -684,6 +767,7 @@ export class ServerListPage implements OnInit {
       credentialId: null, tags: '', isCanary: false, config: {},
       connectionSource: 'saved', newConnUsername: '', newConnAuthType: 'password',
       newConnSecret: '',
+      initialLogin: '', initialLoginSudo: false,
     };
     this.formError.set(null);
     this.creating.set(true);
@@ -808,15 +892,11 @@ export class ServerListPage implements OnInit {
   }
 
   protected copyKeys(): void {
-    navigator.clipboard?.writeText(this.keysText()).catch(() => {
-      this.error.set('Could not copy to the clipboard.');
-    });
+    void this.clipboard.copy(this.keysText(), 'authorized_keys copied.');
   }
 
   protected copyText(text: string): void {
-    navigator.clipboard?.writeText(text).catch(() => {
-      this.error.set('Could not copy to the clipboard.');
-    });
+    void this.clipboard.copy(text, 'Inventory URL copied.');
   }
 
   protected pickConnFile(ev: Event): void {
@@ -875,7 +955,7 @@ export class ServerListPage implements OnInit {
       },
       error: (err: Error) => {
         this.busyId.set(null);
-        this.error.set(err.message);
+        this.detailError.set(err.message);
       },
     });
   }
@@ -889,6 +969,7 @@ export class ServerListPage implements OnInit {
     }))) return;
 
     this.busyId.set(p.id);
+    this.detailError.set(null);
     this.api.deletePrincipal(t.id, p.id).subscribe({
       next: (r) => {
         this.busyId.set(null);
@@ -897,7 +978,7 @@ export class ServerListPage implements OnInit {
       },
       error: (err: Error) => {
         this.busyId.set(null);
-        this.error.set(err.message);
+        this.detailError.set(err.message);
       },
     });
   }
@@ -950,12 +1031,27 @@ export class ServerListPage implements OnInit {
       config: this.prune(this.draft.config),
     }).subscribe({
       next: (t) => {
-        this.busy.set(false);
-        this.creating.set(false);
-        this.notice.set(`Added ${t.name}. Check it to pin its host key.`);
-        this.draftCredentialId = null;
-        this.loadCredentials();
-        this.reload();
+        const login = this.draft.initialLogin.trim();
+        const finish = (msg: string, errMsg?: string) => {
+          this.busy.set(false);
+          this.creating.set(false);
+          this.draftCredentialId = null;
+          if (errMsg) this.error.set(errMsg);
+          else this.notice.set(msg);
+          this.loadCredentials();
+          this.reload();
+        };
+        if (!login) {
+          finish(`Added ${t.name}. Check it to pin its host key.`);
+          return;
+        }
+        this.api.createPrincipal(t.id, {
+          username: login,
+          use_sudo: this.draft.initialLoginSudo,
+        }).subscribe({
+          next: () => finish(`Added ${t.name} with login ${login}. Check it to pin its host key.`),
+          error: (err: Error) => finish('', `Added ${t.name}, but adding login "${login}" failed: ${err.message}`),
+        });
       },
       error: (err: Error) => {
         this.busy.set(false);
@@ -984,26 +1080,28 @@ export class ServerListPage implements OnInit {
 
   protected select(t: Target): void {
     this.selected.set(t);
+    this.detailError.set(null);
     this.principals.set([]);
     this.snapshots.set([]);
     this.discoveredKeys.set([]);
 
     this.api.listPrincipals(t.id).subscribe({
       next: (r) => this.principals.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
+      error: (err: Error) => this.detailError.set(err.message),
     });
     this.api.listSnapshots(t.id).subscribe({
       next: (r) => this.snapshots.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
+      error: (err: Error) => this.detailError.set(err.message),
     });
     this.api.listDiscovered({ target_id: t.id }).subscribe({
       next: (r) => this.discoveredKeys.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
+      error: (err: Error) => this.detailError.set(err.message),
     });
   }
 
   protected addPrincipal(t: Target): void {
     this.busy.set(true);
+    this.detailError.set(null);
     this.api.createPrincipal(t.id, {
       username: this.newPrincipal,
       use_sudo: this.newPrincipalSudo,
@@ -1017,7 +1115,7 @@ export class ServerListPage implements OnInit {
       },
       error: (err: Error) => {
         this.busy.set(false);
-        this.error.set(err.message);
+        this.detailError.set(err.message);
       },
     });
   }
@@ -1035,7 +1133,7 @@ export class ServerListPage implements OnInit {
 
   private executeRollback(s: Snapshot): void {
     this.busyId.set(s.id);
-    this.error.set(null);
+    this.detailError.set(null);
     this.api.rollback(s.id).subscribe({
       next: (r) => {
         this.busyId.set(null);
@@ -1051,7 +1149,7 @@ export class ServerListPage implements OnInit {
           this.needsStepUp.set(true);
           return;
         }
-        this.error.set(err.message);
+        this.detailError.set(err.message);
       },
     });
   }
@@ -1112,6 +1210,7 @@ export class ServerListPage implements OnInit {
       if (name === null) return;
 
       this.busyId.set(d.id);
+      this.detailError.set(null);
       this.api.adoptKey(d.id, name || undefined).subscribe({
         next: () => {
           this.busyId.set(null);
@@ -1121,7 +1220,7 @@ export class ServerListPage implements OnInit {
         },
         error: (err: Error) => {
           this.busyId.set(null);
-          this.error.set(err.message);
+          this.detailError.set(err.message);
         },
       });
     });
@@ -1129,6 +1228,7 @@ export class ServerListPage implements OnInit {
 
   protected ignoreDiscoveredKey(d: DiscoveredKey): void {
     this.busyId.set(d.id);
+    this.detailError.set(null);
     this.api.ignoreDiscovered(d.id).subscribe({
       next: () => {
         this.busyId.set(null);
@@ -1138,7 +1238,7 @@ export class ServerListPage implements OnInit {
       },
       error: (err: Error) => {
         this.busyId.set(null);
-        this.error.set(err.message);
+        this.detailError.set(err.message);
       },
     });
   }

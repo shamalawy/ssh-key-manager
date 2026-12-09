@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 
 import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
+import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
 import { Alerts } from '../../shared/alerts';
@@ -372,6 +373,7 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
 export class UsersPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
 
   protected readonly tab = signal<'users' | 'roles' | 'tokens'>('users');
@@ -597,14 +599,12 @@ export class UsersPage implements OnInit {
   }
 
   protected removeUser(u: User): void {
-    this.busyId.set(u.id);
     this.confirm.ask({
       title: `Delete ${u.username}?`,
       message: 'Their sessions, role grants, and API tokens go with the account. Their entries in the audit log stay.',
       action: 'Delete',
       danger: true,
     }).then((ok) => {
-      this.busyId.set(null);
       if (!ok) return;
 
       this.busyId.set(u.id);
@@ -654,14 +654,12 @@ export class UsersPage implements OnInit {
   }
 
   protected revoke(t: ApiToken): void {
-    this.busyId.set(t.id);
     this.confirm.ask({
       title: `Revoke "${t.name}"?`,
       message: 'Anything using it stops working immediately.',
       action: 'Revoke',
       danger: true,
     }).then((ok) => {
-      this.busyId.set(null);
       if (!ok) return;
 
       this.busyId.set(t.id);
@@ -680,13 +678,11 @@ export class UsersPage implements OnInit {
   }
 
   protected removeToken(t: ApiToken): void {
-    this.busyId.set(t.id);
     this.confirm.ask({
       title: `Delete the record of "${t.name}"?`,
       action: 'Delete',
       danger: true,
     }).then((ok) => {
-      this.busyId.set(null);
       if (!ok) return;
 
       this.busyId.set(t.id);
@@ -705,9 +701,6 @@ export class UsersPage implements OnInit {
   }
 
   protected copy(text: string, message: string): void {
-    navigator.clipboard.writeText(text).then(
-      () => this.notice.set(message),
-      () => this.error.set('The browser refused clipboard access; select and copy by hand.'),
-    );
+    void this.clipboard.copy(text, message);
   }
 }

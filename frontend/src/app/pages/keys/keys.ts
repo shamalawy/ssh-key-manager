@@ -1,10 +1,14 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { Subject, Subscription } from 'rxjs';
+import { debounceTime } from 'rxjs/operators';
 
 import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
+import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import { Modal } from '../../shared/modal';
 import { Alerts } from '../../shared/alerts';
@@ -54,20 +58,30 @@ import type { Assignment, ManagedKey } from '../../core/models';
 
     <div class="toolbar">
       <input type="search" placeholder="Search name or fingerprint…"
-             [(ngModel)]="search" (ngModelChange)="reload()" />
-      <select [(ngModel)]="statusFilter" (ngModelChange)="reload()" style="max-width: 170px;">
+             [ngModel]="search()" (ngModelChange)="onSearchChange($event)" name="q" />
+      <select [ngModel]="statusFilter()" (ngModelChange)="onStatusChange($event)" name="status" style="max-width: 170px;">
         <option value="">All statuses</option>
         @for (s of statuses; track s) { <option [value]="s">{{ s }}</option> }
       </select>
+      <select [ngModel]="specialFilter()" (ngModelChange)="onSpecialFilterChange($event)" name="filter" style="max-width: 195px;">
+        <option value="">All keys</option>
+        <option value="expiring">Expiring within 30 days</option>
+        <option value="non_compliant">Non-compliant only</option>
+      </select>
+      @if (hasFilters()) {
+        <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
+      }
       <span class="spacer"></span>
-      <span class="muted small">{{ keys().length }} key(s)</span>
+      <span class="muted small">{{ displayedKeys().length }} key(s)</span>
     </div>
 
     <div class="card">
       @if (loading()) {
         <div class="empty"><span class="spinner"></span> Loading…</div>
-      } @else if (keys().length === 0) {
-        <div class="empty">No keys yet. Generate one to get started.</div>
+      } @else if (displayedKeys().length === 0) {
+        <div class="empty">
+          {{ hasFilters() ? 'No keys match the current filters.' : 'No keys yet. Generate one to get started.' }}
+        </div>
       } @else {
         <div class="table-wrap">
           <table>
@@ -78,7 +92,7 @@ import type { Assignment, ManagedKey } from '../../core/models';
               </tr>
             </thead>
             <tbody>
-              @for (k of keys(); track k.id) {
+              @for (k of displayedKeys(); track k.id) {
                 <tr>
                   <td>
                     <strong>{{ k.name }}</strong>
@@ -227,6 +241,7 @@ import type { Assignment, ManagedKey } from '../../core/models';
 <!-- Details -------------------------------------------------------- -->
     @if (selected(); as k) {
       <skm-modal [title]="k.name" [wide]="true" (close)="selected.set(null)">
+          @if (formError(); as message) { <div class="notice error" style="margin-bottom: 1rem;">{{ message }}</div> }
 
           <div class="grid cols-2" style="margin-bottom: 1rem;">
             <div><span class="label small faint">Algorithm</span><div class="mono">{{ k.algorithm }}</div></div>
@@ -241,10 +256,16 @@ import type { Assignment, ManagedKey } from '../../core/models';
                  <div>{{ k.expires_at ? (k.expires_at | date:'medium') : 'never' }}</div></div>
           </div>
 
-          <span class="label small faint">Fingerprint</span>
+          <div class="row between" style="align-items: center; margin-bottom: 0.25rem;">
+            <span class="label small faint" style="margin: 0;">Fingerprint</span>
+            <button class="ghost sm" type="button" (click)="copy(k.fingerprint_sha256, 'Fingerprint copied.')">Copy</button>
+          </div>
           <div class="pubkey" style="margin-bottom: 0.9rem;">{{ k.fingerprint_sha256 }}</div>
 
-          <span class="label small faint">Public key</span>
+          <div class="row between" style="align-items: center; margin-bottom: 0.25rem;">
+            <span class="label small faint" style="margin: 0;">Public key</span>
+            <button class="ghost sm" type="button" (click)="copy(k.public_key, 'Public key copied.')">Copy</button>
+          </div>
           <div class="pubkey">{{ k.public_key }}</div>
 
           @if (!k.compliant) {
@@ -289,6 +310,9 @@ import type { Assignment, ManagedKey } from '../../core/models';
           }
 
           <div class="row end" style="margin-top: 1.2rem;">
+            @if (canRotate(k)) {
+              <a class="ghost" [routerLink]="'/rotation'" [queryParams]="{ key: k.id }" (click)="selected.set(null)">Rotate this key</a>
+            }
             @if (auth.can('key.revoke') && k.status !== 'revoked' && k.status !== 'compromised') {
               <button class="danger" type="button" [disabled]="busy()" (click)="revoke(k)">@if (busy()) { <span class="spinner"></span> } Revoke</button>
             }
@@ -309,7 +333,8 @@ import type { Assignment, ManagedKey } from '../../core/models';
           </div>
           <div class="reveal-box">{{ revealed() }}</div>
           <div class="row end" style="margin-top: 1rem;">
-            <button type="button" (click)="copy(revealed()!)">Copy</button>
+            <button type="button" (click)="copy(revealed()!, 'Private key copied.')">Copy</button>
+            <button type="button" (click)="downloadPrivateKey(k, revealed()!)">Download .pem</button>
             <button class="primary" type="button" (click)="closeReveal()">Done</button>
           </div>
         } @else if (needsStepUp()) {
@@ -342,8 +367,14 @@ import type { Assignment, ManagedKey } from '../../core/models';
 export class KeysPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly cdr = inject(ChangeDetectorRef);
+
+  private readonly searchChanged = new Subject<void>();
+  private listSub?: Subscription;
 
   protected readonly keys = signal<ManagedKey[]>([]);
   protected readonly algorithms = signal<string[]>(['ed25519']);
@@ -363,13 +394,23 @@ export class KeysPage implements OnInit {
   /** Assignments showing where keys are deployed. */
   protected readonly assignments = signal<Assignment[]>([]);
 
-  protected search = '';
-  protected statusFilter = '';
+  protected readonly search = signal('');
+  protected readonly statusFilter = signal('');
+  protected readonly specialFilter = signal<'' | 'expiring' | 'non_compliant'>('');
   protected revealReason = '';
   protected readonly statuses = ['pending', 'staged', 'active', 'retiring', 'retired', 'revoked', 'compromised'];
 
   protected draft = { name: '', algorithm: 'ed25519', comment: '', tags: '', validDays: null as number | null, breakGlass: false };
   protected importDraft = { name: '', privateKey: '', passphrase: '', tags: '' };
+
+  protected readonly hasFilters = computed(
+    () => Boolean(this.search().trim() || this.statusFilter() || this.specialFilter()),
+  );
+
+  protected readonly displayedKeys = computed(() => {
+    const list = this.keys();
+    return this.specialFilter() === 'non_compliant' ? list.filter((k) => !k.compliant) : list;
+  });
 
   /** The assignments of whichever key the details dialog is showing. */
   protected readonly keyAssignments = computed(() => {
@@ -378,7 +419,20 @@ export class KeysPage implements OnInit {
   });
 
   ngOnInit(): void {
-    this.reload();
+    this.searchChanged
+      .pipe(debounceTime(250), takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.reload());
+
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const f = params.get('filter');
+        const st = params.get('status') ?? '';
+        this.specialFilter.set(f === 'expiring' || f === 'non_compliant' ? f : '');
+        this.statusFilter.set(this.statuses.includes(st) ? st : '');
+        this.reload();
+      });
+
     this.api.connectors().subscribe({
       next: (r) => this.algorithms.set(r.algorithms),
       error: (err: Error) => this.error.set(err.message),
@@ -393,11 +447,35 @@ export class KeysPage implements OnInit {
     });
   }
 
+  protected onSearchChange(value: string): void {
+    this.search.set(value);
+    this.searchChanged.next();
+  }
+
+  protected onStatusChange(value: string): void {
+    this.statusFilter.set(value);
+    this.reload();
+  }
+
+  protected onSpecialFilterChange(value: string): void {
+    this.specialFilter.set(value === 'expiring' || value === 'non_compliant' ? value : '');
+    this.reload();
+  }
+
+  protected clearFilters(): void {
+    this.search.set('');
+    this.statusFilter.set('');
+    this.specialFilter.set('');
+    this.reload();
+  }
+
   protected reload(): void {
+    this.listSub?.unsubscribe();
     this.loading.set(true);
-    this.api.listKeys({
-      q: this.search || undefined,
-      status: this.statusFilter ? [this.statusFilter] : undefined,
+    this.listSub = this.api.listKeys({
+      q: this.search().trim() || undefined,
+      status: this.statusFilter() ? [this.statusFilter()] : undefined,
+      expiring_in_days: this.specialFilter() === 'expiring' ? 30 : undefined,
     }).subscribe({
       next: (r) => {
         this.keys.set(r.items);
@@ -562,6 +640,7 @@ export class KeysPage implements OnInit {
     if (!reason) return;
 
     this.busy.set(true);
+    this.formError.set(null);
     this.api.revokeKey(k.id, false, reason).subscribe({
       next: () => {
         this.busy.set(false);
@@ -571,13 +650,18 @@ export class KeysPage implements OnInit {
       },
       error: (err: Error) => {
         this.busy.set(false);
-        this.error.set(err.message);
+        this.formError.set(err.message);
       },
     });
   }
 
-  protected copy(text: string): void {
-    void navigator.clipboard?.writeText(text);
+  protected copy(text: string, message = 'Copied to clipboard.'): void {
+    void this.clipboard.copy(text, message);
+  }
+
+  protected downloadPrivateKey(k: ManagedKey, pem: string): void {
+    const safe = k.name.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'private-key';
+    this.clipboard.downloadText(`${safe}.pem`, pem, 'application/x-pem-file', `Downloaded ${safe}.pem.`);
   }
 
   protected statusClass(k: ManagedKey): string {
@@ -588,6 +672,13 @@ export class KeysPage implements OnInit {
       case 'revoked': case 'compromised': return 'danger';
       default: return 'neutral';
     }
+  }
+
+  protected canRotate(k: ManagedKey): boolean {
+    return this.auth.can('rotation.write') &&
+      k.has_private_key &&
+      k.key_class !== 'break_glass' &&
+      !['retired', 'destroyed', 'revoked'].includes(k.status);
   }
 
   protected expiringSoon(k: ManagedKey): boolean {
@@ -614,6 +705,7 @@ export class KeysPage implements OnInit {
     }
 
     this.busy.set(true);
+    this.formError.set(null);
     this.api.deleteKey(k.id).subscribe({
       next: () => {
         this.busy.set(false);
@@ -623,7 +715,7 @@ export class KeysPage implements OnInit {
       },
       error: (err: Error) => {
         this.busy.set(false);
-        this.error.set(err.message);
+        this.formError.set(err.message);
       },
     });
   }

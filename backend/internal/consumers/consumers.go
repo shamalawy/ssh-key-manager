@@ -255,7 +255,7 @@ func (FileDrop) Deliver(ctx context.Context, d Delivery) error {
 
 	// The public half is written alongside when asked for, because most
 	// consumers of a private key also want the matching .pub.
-	if d.ConfigOr("write_public", "") == "true" && d.PublicKey != "" {
+	if d.ConfigBool("write_public") && d.PublicKey != "" {
 		pub := path + ".pub"
 		if err := os.WriteFile(pub, []byte(d.PublicKey+"\n"), 0o644); err != nil {
 			return fmt.Errorf("consumers: writing the public key to %s: %w", pub, err)
@@ -383,9 +383,9 @@ func (s *VaultKV) Deliver(ctx context.Context, d Delivery) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	return fmt.Errorf("consumers: Vault returned HTTP %d for %s: %s",
-		resp.StatusCode, d.ConsumerName, strings.TrimSpace(string(body)))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return fmt.Errorf("consumers: Vault returned HTTP %d for %s",
+		resp.StatusCode, d.ConsumerName)
 }
 
 // ---------------------------------------------------------- Kubernetes Secret ---
@@ -456,9 +456,9 @@ func (s *KubernetesSecret) Deliver(ctx context.Context, d Delivery) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	return fmt.Errorf("consumers: the Kubernetes API returned HTTP %d for %s: %s",
-		resp.StatusCode, d.ConsumerName, strings.TrimSpace(string(body)))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return fmt.Errorf("consumers: the Kubernetes API returned HTTP %d for %s",
+		resp.StatusCode, d.ConsumerName)
 }
 
 // --------------------------------------------------------------- env export ---

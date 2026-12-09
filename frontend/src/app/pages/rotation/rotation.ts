@@ -1,8 +1,11 @@
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 
 import { Api } from '../../core/api';
+import { Auth } from '../../core/auth';
 import { Live } from '../../core/live';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
@@ -98,82 +101,84 @@ function phaseOf(state: RotationState): Phase {
     </div>
 
     @if (tab() === 'rotations') {
-      <div class="card" style="margin-bottom: 1.4rem;">
-        <div class="card-header"><h2>Rotate a key</h2></div>
-        <div class="card-body">
-          <p class="small faint">
-            Replace a key everywhere it is deployed, safely: the new key goes on
-            first, is proved to work, and only then is the old one removed.
-          </p>
+      @if (auth.can('rotation.write')) {
+        <div class="card" style="margin-bottom: 1.4rem;">
+          <div class="card-header"><h2>Rotate a key</h2></div>
+          <div class="card-body">
+            <p class="small faint">
+              Replace a key everywhere it is deployed, safely: the new key goes on
+              first, is proved to work, and only then is the old one removed.
+            </p>
 
-        <div class="grid cols-3">
-          <label>
-            Key
-            <select [(ngModel)]="selectedKeyId" (change)="loadAssignmentInfo()">
-              <option value="">Choose a key…</option>
-              @for (k of rotatableKeys(); track k.id) {
-                <option [value]="k.id">{{ k.name }} · gen {{ k.generation }} · {{ k.algorithm }}</option>
+          <div class="grid cols-3">
+            <label>
+              Key
+              <select [value]="selectedKeyId()" (change)="onSelectedKeyChange($any($event).target.value)">
+                <option value="">Choose a key…</option>
+                @for (k of rotatableKeys(); track k.id) {
+                  <option [value]="k.id" [selected]="k.id === selectedKeyId()">{{ k.name }} · gen {{ k.generation }} · {{ k.algorithm }}</option>
+                }
+              </select>
+            </label>
+          </div>
+
+          @if (selectedKeyId()) {
+            <p class="small">
+              Deployed on {{ assignmentCount() }} login(s) across {{ machineCount() }} server(s)
+              @if (assignmentCount() === 0) {
+                <span class="notice warn" style="display: inline-block; margin-left: 0.5rem; padding: 0.25rem 0.5rem;">
+                  This key is not deployed anywhere; a rotation would only generate a new key.
+                </span>
               }
-            </select>
-          </label>
-        </div>
+            </p>
+          }
 
-        @if (selectedKeyId) {
-          <p class="small">
-            Deployed on {{ assignmentCount() }} login(s) across {{ machineCount() }} server(s)
-            @if (assignmentCount() === 0) {
-              <span class="notice warn" style="display: inline-block; margin-left: 0.5rem; padding: 0.25rem 0.5rem;">
-                This key is not deployed anywhere; a rotation would only generate a new key.
-              </span>
-            }
-          </p>
-        }
+          <details style="margin: 1rem 0;">
+            <summary class="small" style="cursor: pointer; font-weight: 500;">
+              Advanced (soak {{ soakHours }}h, canary {{ canaryPercent }}%, tolerate {{ failureThreshold }}% failures)
+            </summary>
+            <div class="grid cols-3" style="margin-top: 1rem;">
+              <label>
+                Soak window (hours)
+                <input type="number" min="0" [(ngModel)]="soakHours" />
+              </label>
+              <label>
+                Canary (% of servers first)
+                <input type="number" min="0" max="100" [(ngModel)]="canaryPercent" />
+              </label>
+              <label>
+                Failure tolerance (%)
+                <input type="number" min="0" max="100" [(ngModel)]="failureThreshold" />
+              </label>
+              <label class="checkbox">
+                <input type="checkbox" [(ngModel)]="approvalRequired" />
+                Hold for approval before staging
+              </label>
+              <label class="checkbox">
+                <input type="checkbox" [(ngModel)]="dryRun" />
+                Dry run (plan only, change nothing)
+              </label>
+            </div>
+          </details>
 
-        <details style="margin: 1rem 0;">
-          <summary class="small" style="cursor: pointer; font-weight: 500;">
-            Advanced (soak {{ soakHours }}h, canary {{ canaryPercent }}%, tolerate {{ failureThreshold }}% failures)
-          </summary>
-          <div class="grid cols-3" style="margin-top: 1rem;">
-            <label>
-              Soak window (hours)
-              <input type="number" min="0" [(ngModel)]="soakHours" />
-            </label>
-            <label>
-              Canary (% of servers first)
-              <input type="number" min="0" max="100" [(ngModel)]="canaryPercent" />
-            </label>
-            <label>
-              Failure tolerance (%)
-              <input type="number" min="0" max="100" [(ngModel)]="failureThreshold" />
-            </label>
-            <label class="checkbox">
-              <input type="checkbox" [(ngModel)]="approvalRequired" />
-              Hold for approval before staging
-            </label>
-            <label class="checkbox">
-              <input type="checkbox" [(ngModel)]="dryRun" />
-              Dry run (plan only, change nothing)
-            </label>
+          <div class="actions">
+            <button class="primary" type="button" (click)="plan()" [disabled]="!selectedKeyId() || busy()">
+              @if (busy()) { <span class="spinner"></span> }
+              {{ dryRun ? 'Plan a dry run' : (approvalRequired ? 'Plan and hold for approval' : (auth.can('rotation.execute') ? 'Plan and start' : 'Plan rotation')) }}
+            </button>
           </div>
-        </details>
 
-        <div class="actions">
-          <button class="primary" type="button" (click)="plan()" [disabled]="!selectedKeyId || busy()">
-            @if (busy()) { <span class="spinner"></span> }
-            {{ dryRun ? 'Plan a dry run' : (approvalRequired ? 'Plan and hold for approval' : 'Plan and start') }}
-          </button>
+          @if (planWarnings().length) {
+            <div class="notice warn">
+              <strong>Before you proceed:</strong>
+              <ul class="warn-list">
+                @for (w of planWarnings(); track w) { <li>{{ w }}</li> }
+              </ul>
+            </div>
+          }
         </div>
-
-        @if (planWarnings().length) {
-          <div class="notice warn">
-            <strong>Before you proceed:</strong>
-            <ul class="warn-list">
-              @for (w of planWarnings(); track w) { <li>{{ w }}</li> }
-            </ul>
-          </div>
-        }
       </div>
-    </div>
+      }
 
     <div class="card" style="margin-bottom: 1.4rem;">
       <div class="card-header">
@@ -216,19 +221,19 @@ function phaseOf(state: RotationState): Phase {
                   </td>
                   <td class="small faint">{{ r.created_at | date: 'short' }}</td>
                   <td style="text-align: right;">
-                    @if (r.state === 'planned') {
+                    @if (r.state === 'planned' && auth.can('rotation.execute')) {
                       <button class="sm" type="button" (click)="start(r, $event)"
                               [disabled]="busyId() !== null"
                               title="Begin adding the new key to every server">
                         @if (busyId() === r.id) { <span class="spinner"></span> } Start
                       </button>
                     }
-                    @if (r.state === 'awaiting_approval') {
+                    @if (r.state === 'awaiting_approval' && auth.can('rotation.approve')) {
                       <button class="sm" type="button" (click)="approve(r, $event)" [disabled]="busyId() !== null">
                         @if (busyId() === r.id) { <span class="spinner"></span> } Approve
                       </button>
                     }
-                    @if (inFlight(r)) {
+                    @if (inFlight(r) && auth.can('rotation.abort')) {
                       <button class="ghost sm" type="button" (click)="abort(r, $event)" [disabled]="busyId() !== null">
                         @if (busyId() === r.id) { <span class="spinner"></span> } Abort
                       </button>
@@ -336,32 +341,34 @@ function phaseOf(state: RotationState): Phase {
           schedule, so a daily cron does not rotate everything daily.
         </p>
 
-        <div class="grid cols-3">
-          <label>Name <input [(ngModel)]="policyName" placeholder="production-quarterly" /></label>
-          <label>
-            Schedule (cron)
-            <input [(ngModel)]="policyCron" (blur)="previewCron()" placeholder="0 3 * * 0" />
-          </label>
-          <label>Maximum key age (days) <input type="number" min="0" [(ngModel)]="policyMaxAgeDays" /></label>
-          <label>Key tags (comma separated) <input [(ngModel)]="policyTags" placeholder="production" /></label>
-          <label>Soak window (hours) <input type="number" min="0" [(ngModel)]="policySoak" /></label>
-          <label>Canary (%) <input type="number" min="0" max="100" [(ngModel)]="policyCanary" /></label>
-          <label class="checkbox">
-            <input type="checkbox" [(ngModel)]="policyApproval" /> Require approval
-          </label>
-          <label class="checkbox">
-            <input type="checkbox" [(ngModel)]="policyEnabled" /> Enabled
-          </label>
-        </div>
+        @if (auth.can('rotation.write')) {
+          <div class="grid cols-3">
+            <label>Name <input [(ngModel)]="policyName" placeholder="production-quarterly" /></label>
+            <label>
+              Schedule (cron)
+              <input [(ngModel)]="policyCron" (blur)="previewCron()" placeholder="0 3 * * 0" />
+            </label>
+            <label>Maximum key age (days) <input type="number" min="0" [(ngModel)]="policyMaxAgeDays" /></label>
+            <label>Key tags (comma separated) <input [(ngModel)]="policyTags" placeholder="production" /></label>
+            <label>Soak window (hours) <input type="number" min="0" [(ngModel)]="policySoak" /></label>
+            <label>Canary (%) <input type="number" min="0" max="100" [(ngModel)]="policyCanary" /></label>
+            <label class="checkbox">
+              <input type="checkbox" [(ngModel)]="policyApproval" /> Require approval
+            </label>
+            <label class="checkbox">
+              <input type="checkbox" [(ngModel)]="policyEnabled" /> Enabled
+            </label>
+          </div>
 
-        @if (cronPreview().length) {
-          <p class="small">Next runs: {{ cronPreview().join(' · ') }}</p>
+          @if (cronPreview().length) {
+            <p class="small">Next runs: {{ cronPreview().join(' · ') }}</p>
+          }
+          @if (cronError(); as ce) { <div class="notice error">{{ ce }}</div> }
+
+          <div class="actions">
+            <button class="primary" type="button" (click)="createPolicy()" [disabled]="!policyName || busy()">Create schedule</button>
+          </div>
         }
-        @if (cronError(); as ce) { <div class="notice error">{{ ce }}</div> }
-
-        <div class="actions">
-          <button class="primary" type="button" (click)="createPolicy()" [disabled]="!policyName || busy()">Create schedule</button>
-        </div>
 
         @if (policies().length) {
           <div class="table-wrap">
@@ -386,9 +393,11 @@ function phaseOf(state: RotationState): Phase {
                     </td>
                     <td class="small faint">{{ p.next_run_at ? (p.next_run_at | date: 'short') : '—' }}</td>
                     <td style="text-align: right;">
-                      <button class="ghost sm" type="button" (click)="removePolicy(p)" [disabled]="policyBusyId() !== null">
-                        @if (policyBusyId() === p.id) { <span class="spinner"></span> } Delete
-                      </button>
+                      @if (auth.can('rotation.write')) {
+                        <button class="ghost sm" type="button" (click)="removePolicy(p)" [disabled]="policyBusyId() !== null">
+                          @if (policyBusyId() === p.id) { <span class="spinner"></span> } Delete
+                        </button>
+                      }
                     </td>
                   </tr>
                 }
@@ -405,8 +414,11 @@ function phaseOf(state: RotationState): Phase {
 })
 export class RotationPage implements OnInit, OnDestroy {
   private readonly api = inject(Api);
+  protected readonly auth = inject(Auth);
   protected readonly live = inject(Live);
   private readonly confirm = inject(Confirm);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
 
   protected readonly tab = signal<'rotations' | 'schedules'>('rotations');
   protected readonly rotations = signal<Rotation[]>([]);
@@ -426,7 +438,7 @@ export class RotationPage implements OnInit, OnDestroy {
   protected readonly machineCount = signal(0);
   protected readonly consumers = signal<Consumer[]>([]);
 
-  protected selectedKeyId = '';
+  protected readonly selectedKeyId = signal('');
   protected soakHours = 24;
   protected canaryPercent = 10;
   protected failureThreshold = 10;
@@ -435,12 +447,18 @@ export class RotationPage implements OnInit, OnDestroy {
 
   private lastLoadedKeyId = '';
 
-  protected loadAssignmentInfo(): void {
-    if (this.selectedKeyId === this.lastLoadedKeyId) return;
-    this.lastLoadedKeyId = this.selectedKeyId;
+  protected onSelectedKeyChange(id: string): void {
+    this.selectedKeyId.set(id);
+    this.loadAssignmentInfo();
+  }
 
-    if (this.selectedKeyId) {
-      this.api.listAssignments({ key_id: this.selectedKeyId }).subscribe({
+  protected loadAssignmentInfo(): void {
+    const keyId = this.selectedKeyId();
+    if (keyId === this.lastLoadedKeyId) return;
+    this.lastLoadedKeyId = keyId;
+
+    if (keyId) {
+      this.api.listAssignments({ key_id: keyId }).subscribe({
         next: (res) => {
           this.assignmentCount.set(res.items.length);
           const machines = new Set(res.items.map((a) => a.target_id));
@@ -478,6 +496,18 @@ export class RotationPage implements OnInit, OnDestroy {
   private poller?: ReturnType<typeof setInterval>;
 
   ngOnInit(): void {
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const keyId = params.get('key') ?? '';
+        if (keyId) {
+          this.tab.set('rotations');
+          this.selectedKeyId.set(keyId);
+          this.lastLoadedKeyId = '';
+          this.loadAssignmentInfo();
+        }
+      });
+
     this.detach = this.live.attach();
     this.refresh();
 
@@ -540,13 +570,13 @@ export class RotationPage implements OnInit, OnDestroy {
     this.planWarnings.set([]);
 
     this.api.planRotation({
-      key_id: this.selectedKeyId,
+      key_id: this.selectedKeyId(),
       soak_hours: this.soakHours,
       canary_percent: this.canaryPercent,
       failure_threshold: this.failureThreshold,
       approval_required: this.approvalRequired,
       dry_run: this.dryRun,
-      start: !this.approvalRequired,
+      start: !this.approvalRequired && this.auth.can('rotation.execute'),
     }).subscribe({
       next: (plan) => {
         this.busy.set(false);
@@ -558,7 +588,7 @@ export class RotationPage implements OnInit, OnDestroy {
             : `Rotating across ${plan.targets.length} server(s).`);
         this.selected.set(plan.rotation);
         this.targets.set(plan.targets);
-        this.selectedKeyId = '';
+        this.selectedKeyId.set('');
         this.lastLoadedKeyId = '';
         this.soakHours = 24;
         this.canaryPercent = 10;

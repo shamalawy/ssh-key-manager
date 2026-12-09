@@ -32,14 +32,18 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
       <input type="text" placeholder="Filter by name…"
              [ngModel]="filterText()" (ngModelChange)="filterText.set($event)"
              class="filter-box" />
-      @if (auth.can('key.write')) {
-        <button class="primary" type="button" (click)="showAddModal.set(true)">
+      @if (auth.can('key.reveal')) {
+        <button class="primary" type="button" (click)="openAddModal()">
           + Add client
         </button>
       }
     </div>
 
-    @if (filteredClients().length === 0) {
+    @if (loading()) {
+      <div class="card">
+        <div class="empty"><span class="spinner"></span> Loading…</div>
+      </div>
+    } @else if (filteredClients().length === 0) {
       <div class="card">
         <div class="empty">
           @if (clients().length === 0) {
@@ -84,23 +88,27 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                   }
                 </td>
                 <td>
-                  @if (c.last_error) {
+                  @if (!c.enabled) {
+                    <span class="badge neutral">disabled</span>
+                  } @else if (c.last_error) {
                     <span class="badge danger" [title]="c.last_error">error</span>
                     <div class="small danger-text truncate" style="max-width: 240px; margin-top: 0.2rem;" [title]="c.last_error">
                       {{ c.last_error }}
                     </div>
+                  } @else if (!c.last_delivered_at) {
+                    <span class="badge neutral">never delivered</span>
                   } @else {
                     <span class="badge ok">ok</span>
                   }
                 </td>
                 <td style="text-align: right; white-space: nowrap;">
-                  @if (auth.can('key.write')) {
+                  @if (auth.can('key.reveal')) {
                     <button class="ghost sm" type="button" [disabled]="busyId() === c.id" (click)="deliver(c)"
                             title="Copy the private key to the client right now.">
                       @if (busyId() === c.id) { <span class="spinner"></span> }
                       Deliver now
                     </button>
-                    <button class="ghost sm" type="button" [disabled]="busyId() === c.id" (click)="showChangeKeyModal.set(true); changeKeyForConsumerId.set(c.id)">
+                    <button class="ghost sm" type="button" [disabled]="busyId() === c.id" (click)="openChangeKey(c)">
                       @if (busyId() === c.id) { <span class="spinner"></span> }
                       Change key
                     </button>
@@ -119,14 +127,16 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
 
     <!-- Add client modal -->
     @if (showAddModal()) {
-    <skm-modal title="Add client" [wide]="true" (close)="showAddModal.set(false); consumerDraft.set({name: '', kind: 'ssh_file', keyId: '', config: '', targetId: '', username: '', path: '', writePublic: true, useSudo: false}); consumerPrincipals.set([])">
+    <skm-modal title="Add client" [wide]="true" (close)="closeAddModal()">
       <div>
+        @if (modalError(); as message) { <div class="notice error" style="margin-bottom: 1rem;">{{ message }}</div> }
+
         <!-- Step 1: Basic info -->
         <div class="modal-step">
           <h3>Basic info</h3>
           <label>
             <span class="label">Name</span>
-            <input [ngModel]="consumerDraft().name" (ngModelChange)="consumerDraft.update(d => ({...d, name: $event}))" name="c-name" placeholder="ci-deploy-key" />
+            <input [ngModel]="consumerDraft().name" (ngModelChange)="updateDraft({ name: $event })" name="c-name" placeholder="ci-deploy-key" />
             <span class="hint">Any label that tells you what this is.</span>
           </label>
         </div>
@@ -137,7 +147,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
           <div class="choices">
             @for (k of consumerKinds(); track k.id) {
               <label class="choice" [class.chosen]="consumerDraft().kind === k.id">
-                <input type="radio" [value]="k.id" [ngModel]="consumerDraft().kind" (ngModelChange)="consumerDraft.update(d => ({...d, kind: $event}))" name="c-kind" />
+                <input type="radio" [value]="k.id" [ngModel]="consumerDraft().kind" (ngModelChange)="updateDraft({ kind: $event })" name="c-kind" />
                 <span>
                   <strong>{{ k.label }}</strong>
                   <div class="blurb">{{ k.blurb }}</div>
@@ -152,9 +162,9 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
           <h3>Which key?</h3>
           <label>
             <span class="label">Key</span>
-            <select [ngModel]="consumerDraft().keyId" (ngModelChange)="consumerDraft.update(d => ({...d, keyId: $event}))" name="c-key">
+            <select [ngModel]="consumerDraft().keyId" (ngModelChange)="updateDraft({ keyId: $event })" name="c-key">
               <option value="">— choose a key —</option>
-              @for (k of keys(); track k.id) {
+              @for (k of deliverableKeys(); track k.id) {
                 <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
               }
             </select>
@@ -165,55 +175,178 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
         <!-- Step 4: Config -->
         <div class="modal-step">
           <h3>Configuration</h3>
-          @if (consumerDraft().kind === 'ssh_file') {
-            <div class="grid cols-3">
-              <label>
-                <span class="label">Which server?</span>
-                <select [ngModel]="consumerDraft().targetId" (ngModelChange)="consumerDraft.update(d => ({...d, targetId: $event})); onConsumerTargetChange()" name="c-target">
-                  <option value="">— choose a server —</option>
-                  @for (t of targets(); track t.id) {
-                    <option [value]="t.id">{{ t.name }} ({{ t.address }})</option>
+          @switch (consumerDraft().kind) {
+            @case ('ssh_file') {
+              <div class="grid cols-3">
+                <label>
+                  <span class="label">Which server?</span>
+                  <select [ngModel]="consumerDraft().targetId" (ngModelChange)="updateDraft({ targetId: $event }); onConsumerTargetChange()" name="c-target">
+                    <option value="">— choose a server —</option>
+                    @for (t of targets(); track t.id) {
+                      <option [value]="t.id">{{ t.name }} ({{ t.address }})</option>
+                    }
+                  </select>
+                  @if (targets().length === 0) {
+                    <span class="hint">No servers yet. Add one under Servers.</span>
                   }
-                </select>
-                @if (targets().length === 0) {
-                  <span class="hint">No servers yet. Add one under Servers.</span>
+                </label>
+                <label>
+                  <span class="label">Login to write as</span>
+                  <input [ngModel]="consumerDraft().username" (ngModelChange)="updateDraft({ username: $event })" name="c-user"
+                         placeholder="ec2-user" list="consumer-logins" />
+                  <datalist id="consumer-logins">
+                    @for (p of consumerPrincipals(); track p.id) {
+                      <option [value]="p.username"></option>
+                    }
+                  </datalist>
+                  <span class="hint">The account that will own the file.</span>
+                </label>
+                <label>
+                  <span class="label">File to write</span>
+                  <input [ngModel]="consumerDraft().path" (ngModelChange)="updateDraft({ path: $event })" name="c-path"
+                         placeholder="/home/ec2-user/.ssh/id_ed25519" />
+                  <span class="hint">Full path, including the file name.</span>
+                </label>
+              </div>
+              <div class="row">
+                <label class="checkbox" style="margin: 0;">
+                  <input type="checkbox" [ngModel]="consumerDraft().writePublic" (ngModelChange)="updateDraft({ writePublic: $event })" name="c-pub" />
+                  <span>Also write the matching <code>.pub</code> beside it</span>
+                </label>
+                <label class="checkbox" style="margin: 0;">
+                  <input type="checkbox" [ngModel]="consumerDraft().useSudo" (ngModelChange)="updateDraft({ useSudo: $event })" name="c-sudo" />
+                  <span>Use sudo (needed if the path is outside that login's home)</span>
+                </label>
+              </div>
+            }
+            @case ('file_drop') {
+              <label>
+                <span class="label">File path on SKM host</span>
+                <input [ngModel]="consumerDraft().filePath" (ngModelChange)="updateDraft({ filePath: $event })" name="c-filepath"
+                       placeholder="/var/lib/skm/consumers/ci.pem" />
+                @if (absPathError(consumerDraft().filePath); as err) {
+                  <span class="hint danger-text">{{ err }}</span>
+                } @else {
+                  <span class="hint">Absolute path where the private key is written with mode 0600.</span>
+                }
+              </label>
+              <label class="checkbox" style="margin: 0;">
+                <input type="checkbox" [ngModel]="consumerDraft().writePublic" (ngModelChange)="updateDraft({ writePublic: $event })" name="c-drop-pub" />
+                <span>Also write the matching <code>.pub</code> beside it</span>
+              </label>
+            }
+            @case ('vault_kv') {
+              <div class="grid cols-2">
+                <label>
+                  <span class="label">Vault address</span>
+                  <input [ngModel]="consumerDraft().vaultAddress" (ngModelChange)="updateDraft({ vaultAddress: $event })" name="c-vaddr"
+                         placeholder="https://vault.example.com:8200" />
+                  @if (urlFieldError(consumerDraft().vaultAddress, consumerDraft().allowInsecure); as err) {
+                    <span class="hint danger-text">{{ err }}</span>
+                  }
+                </label>
+                <label>
+                  <span class="label">KV v2 mount</span>
+                  <input [ngModel]="consumerDraft().vaultMount" (ngModelChange)="updateDraft({ vaultMount: $event })" name="c-vmount"
+                         placeholder="secret" />
+                </label>
+                <label>
+                  <span class="label">Secret path</span>
+                  <input [ngModel]="consumerDraft().vaultPath" (ngModelChange)="updateDraft({ vaultPath: $event })" name="c-vpath"
+                         placeholder="ssh/ci/deploy-key" />
+                </label>
+                <label>
+                  <span class="label">Vault token</span>
+                  <input type="password" autocomplete="off" [ngModel]="consumerDraft().vaultToken" (ngModelChange)="updateDraft({ vaultToken: $event })" name="c-vtok"
+                         placeholder="hvs.…" />
+                </label>
+                <label>
+                  <span class="label">Private key field (optional)</span>
+                  <input [ngModel]="consumerDraft().privateKeyField" (ngModelChange)="updateDraft({ privateKeyField: $event })" name="c-vpriv"
+                         placeholder="private_key" />
+                </label>
+                <label>
+                  <span class="label">Public key field (optional)</span>
+                  <input [ngModel]="consumerDraft().publicKeyField" (ngModelChange)="updateDraft({ publicKeyField: $event })" name="c-vpub"
+                         placeholder="public_key" />
+                </label>
+              </div>
+              <label class="checkbox" style="margin: 0.4rem 0 0;">
+                <input type="checkbox" [ngModel]="consumerDraft().allowInsecure" (ngModelChange)="updateDraft({ allowInsecure: $event })" name="c-vinsecure" />
+                <span>Allow plain HTTP (local/dev only; TLS is required by default)</span>
+              </label>
+            }
+            @case ('kubernetes_secret') {
+              <div class="grid cols-2">
+                <label>
+                  <span class="label">API server URL</span>
+                  <input [ngModel]="consumerDraft().k8sApiServer" (ngModelChange)="updateDraft({ k8sApiServer: $event })" name="c-kapi"
+                         placeholder="https://k8s.example.com:6443" />
+                  @if (urlFieldError(consumerDraft().k8sApiServer, consumerDraft().allowInsecure); as err) {
+                    <span class="hint danger-text">{{ err }}</span>
+                  }
+                </label>
+                <label>
+                  <span class="label">Namespace</span>
+                  <input [ngModel]="consumerDraft().k8sNamespace" (ngModelChange)="updateDraft({ k8sNamespace: $event })" name="c-kns"
+                         placeholder="default" />
+                </label>
+                <label>
+                  <span class="label">Secret name</span>
+                  <input [ngModel]="consumerDraft().k8sSecretName" (ngModelChange)="updateDraft({ k8sSecretName: $event })" name="c-ksec"
+                         placeholder="deploy-key" />
+                </label>
+                <label>
+                  <span class="label">Service account token</span>
+                  <input type="password" autocomplete="off" [ngModel]="consumerDraft().k8sToken" (ngModelChange)="updateDraft({ k8sToken: $event })" name="c-ktok"
+                         placeholder="eyJ…" />
+                </label>
+                <label>
+                  <span class="label">Private key field (optional)</span>
+                  <input [ngModel]="consumerDraft().privateKeyField" (ngModelChange)="updateDraft({ privateKeyField: $event })" name="c-kpriv"
+                         placeholder="id_ed25519" />
+                </label>
+                <label>
+                  <span class="label">Public key field (optional)</span>
+                  <input [ngModel]="consumerDraft().publicKeyField" (ngModelChange)="updateDraft({ publicKeyField: $event })" name="c-kpub"
+                         placeholder="id_ed25519.pub" />
+                </label>
+              </div>
+              <label class="checkbox" style="margin: 0.4rem 0 0;">
+                <input type="checkbox" [ngModel]="consumerDraft().allowInsecure" (ngModelChange)="updateDraft({ allowInsecure: $event })" name="c-kinsecure" />
+                <span>Allow plain HTTP (local/dev only; TLS is required by default)</span>
+              </label>
+            }
+            @case ('webhook') {
+              <label>
+                <span class="label">Webhook URL</span>
+                <input [ngModel]="consumerDraft().webhookUrl" (ngModelChange)="updateDraft({ webhookUrl: $event })" name="c-whurl"
+                       placeholder="https://ci.example.com/hooks/rotate-key" />
+                @if (urlFieldError(consumerDraft().webhookUrl, consumerDraft().allowInsecure); as err) {
+                  <span class="hint danger-text">{{ err }}</span>
                 }
               </label>
               <label>
-                <span class="label">Login to write as</span>
-                <input [ngModel]="consumerDraft().username" (ngModelChange)="consumerDraft.update(d => ({...d, username: $event}))" name="c-user"
-                       placeholder="ec2-user" list="consumer-logins" />
-                <datalist id="consumer-logins">
-                  @for (p of consumerPrincipals(); track p.id) {
-                    <option [value]="p.username"></option>
-                  }
-                </datalist>
-                <span class="hint">The account that will own the file.</span>
+                <span class="label">Bearer token (optional)</span>
+                <input type="password" autocomplete="off" [ngModel]="consumerDraft().webhookToken" (ngModelChange)="updateDraft({ webhookToken: $event })" name="c-whtok"
+                       placeholder="Optional Authorization bearer token" />
               </label>
+              <label class="checkbox" style="margin: 0;">
+                <input type="checkbox" [ngModel]="consumerDraft().allowInsecure" (ngModelChange)="updateDraft({ allowInsecure: $event })" name="c-whinsecure" />
+                <span>Allow plain HTTP (local/dev only; TLS is required by default)</span>
+              </label>
+            }
+            @case ('env_export') {
+              <div class="notice info" style="margin-bottom: 0.8rem;">
+                Pull-only client: SKM does not push this key proactively; automation pulls the current bound key on demand.
+              </div>
               <label>
-                <span class="label">File to write</span>
-                <input [ngModel]="consumerDraft().path" (ngModelChange)="consumerDraft.update(d => ({...d, path: $event}))" name="c-path"
-                       placeholder="/home/ec2-user/.ssh/id_ed25519" />
-                <span class="hint">Full path, including the file name.</span>
+                <span class="label">Env file label or path (optional)</span>
+                <input [ngModel]="consumerDraft().filePath" (ngModelChange)="updateDraft({ filePath: $event })" name="c-envpath"
+                       placeholder="/etc/profile.d/skm-ci.env" />
+                <span class="hint">Displayed in the client list for reference.</span>
               </label>
-            </div>
-            <div class="row">
-              <label class="checkbox" style="margin: 0;">
-                <input type="checkbox" [ngModel]="consumerDraft().writePublic" (ngModelChange)="consumerDraft.update(d => ({...d, writePublic: $event}))" name="c-pub" />
-                <span>Also write the matching <code>.pub</code> beside it</span>
-              </label>
-              <label class="checkbox" style="margin: 0;">
-                <input type="checkbox" [ngModel]="consumerDraft().useSudo" (ngModelChange)="consumerDraft.update(d => ({...d, useSudo: $event}))" name="c-sudo" />
-                <span>Use sudo (needed if the path is outside that login's home)</span>
-              </label>
-            </div>
-          } @else {
-            <label>
-              <span class="label">Configuration (JSON)</span>
-              <textarea rows="6" [ngModel]="consumerDraft().config" (ngModelChange)="consumerDraft.update(d => ({...d, config: $event}))" name="c-config"
-                        [placeholder]="configExample()"></textarea>
-              <span class="hint">{{ configHelp() }}</span>
-            </label>
+            }
           }
         </div>
 
@@ -224,7 +357,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
             @if (busy()) { <span class="spinner"></span> }
             Create client
           </button>
-          <button class="ghost" type="button" (click)="consumerDraft.set({name: '', kind: 'ssh_file', keyId: '', config: '', targetId: '', username: '', path: '', writePublic: true, useSudo: false}); showAddModal.set(false)">Cancel</button>
+          <button class="ghost" type="button" (click)="closeAddModal()">Cancel</button>
         </div>
       </div>
     </skm-modal>
@@ -232,8 +365,9 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
 
     <!-- Change key modal -->
     @if (showChangeKeyModal()) {
-    <skm-modal title="Change key" (close)="showChangeKeyModal.set(false); changeKeyDraftKeyId.set(''); changeKeyForConsumerId.set('')">
+    <skm-modal title="Change key" (close)="closeChangeKeyModal()">
       <div>
+        @if (modalError(); as message) { <div class="notice error" style="margin-bottom: 1rem;">{{ message }}</div> }
         <p class="small muted" style="margin-bottom: 0.8rem;">
           Select a new key. It will be delivered to the client immediately.
         </p>
@@ -241,7 +375,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
           <span class="label">Key</span>
           <select [ngModel]="changeKeyDraftKeyId()" (ngModelChange)="changeKeyDraftKeyId.set($event)" name="change-key">
             <option value="">— choose a key —</option>
-            @for (k of keys(); track k.id) {
+            @for (k of deliverableKeys(); track k.id) {
               <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
             }
           </select>
@@ -253,7 +387,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
             @if (busy()) { <span class="spinner"></span> }
             Change and deliver
           </button>
-          <button class="ghost" type="button" (click)="changeKeyDraftKeyId.set(''); showChangeKeyModal.set(false)">Cancel</button>
+          <button class="ghost" type="button" (click)="closeChangeKeyModal()">Cancel</button>
         </div>
       </div>
     </skm-modal>
@@ -271,6 +405,11 @@ export class ClientsPage implements OnInit {
   protected readonly targets = signal<Target[]>([]);
   protected readonly consumerPrincipals = signal<Principal[]>([]);
 
+  protected readonly deliverableKeys = computed(() =>
+    this.keys().filter((k) =>
+      k.has_private_key &&
+      !['revoked', 'compromised', 'retired', 'destroyed'].includes(k.status)));
+
   // Filter
   protected readonly filterText = signal('');
   protected readonly filteredClients = computed(() => {
@@ -281,10 +420,7 @@ export class ClientsPage implements OnInit {
 
   // Add modal
   protected readonly showAddModal = signal(false);
-  protected readonly consumerDraft = signal({
-    name: '', kind: 'ssh_file', keyId: '', config: '',
-    targetId: '', username: '', path: '', writePublic: true, useSudo: false,
-  });
+  protected readonly consumerDraft = signal(emptyConsumerDraft());
 
   // Change key modal
   protected readonly showChangeKeyModal = signal(false);
@@ -292,10 +428,12 @@ export class ClientsPage implements OnInit {
   protected readonly changeKeyDraftKeyId = signal<string>('');
 
   // Loading states
+  protected readonly loading = signal(true);
   protected readonly busy = signal(false);
   protected readonly busyId = signal<string | null>(null);
   protected readonly error = signal<string | null>(null);
   protected readonly notice = signal<string | null>(null);
+  protected readonly modalError = signal<string | null>(null);
 
   protected readonly consumerKinds = signal([
     { id: 'ssh_file', label: 'A file on a server', blurb: 'Over SSH to a login you specify' },
@@ -312,29 +450,109 @@ export class ClientsPage implements OnInit {
       next: (r) => this.keys.set(r.items),
       error: (err: Error) => this.error.set(err.message),
     });
-    this.api.listTargets().subscribe({
-      next: (r) => this.targets.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
-    });
+    if (this.auth.can('target.read')) {
+      this.api.listTargets().subscribe({
+        next: (r) => this.targets.set(r.items),
+        error: (err: Error) => this.error.set(err.message),
+      });
+    }
   }
 
   private loadClients(): void {
+    this.loading.set(true);
     this.api.listConsumers().subscribe({
-      next: (r) => this.clients.set(r.items),
-      error: (err: Error) => this.error.set(err.message),
+      next: (r) => {
+        this.clients.set(r.items);
+        this.loading.set(false);
+      },
+      error: (err: Error) => {
+        this.error.set(err.message);
+        this.loading.set(false);
+      },
     });
+  }
+
+  protected openAddModal(): void {
+    this.modalError.set(null);
+    this.consumerDraft.set(emptyConsumerDraft());
+    this.consumerPrincipals.set([]);
+    this.showAddModal.set(true);
+  }
+
+  protected closeAddModal(): void {
+    this.showAddModal.set(false);
+    this.modalError.set(null);
+    this.consumerDraft.set(emptyConsumerDraft());
+    this.consumerPrincipals.set([]);
+  }
+
+  protected openChangeKey(c: Consumer): void {
+    this.modalError.set(null);
+    this.changeKeyForConsumerId.set(c.id);
+    this.changeKeyDraftKeyId.set('');
+    this.showChangeKeyModal.set(true);
+  }
+
+  protected closeChangeKeyModal(): void {
+    this.showChangeKeyModal.set(false);
+    this.modalError.set(null);
+    this.changeKeyDraftKeyId.set('');
+    this.changeKeyForConsumerId.set('');
+  }
+
+  protected updateDraft(patch: Partial<ConsumerDraft>): void {
+    this.consumerDraft.update((d) => ({ ...d, ...patch }));
+  }
+
+  protected absPathError(value: string): string | null {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    return trimmed.startsWith('/') ? null : 'Path must be absolute (start with /).';
+  }
+
+  protected urlFieldError(value: string, allowInsecure: boolean): string | null {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return 'Enter a valid URL (for example https://host.example.com).';
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return 'URL must start with https:// or http://.';
+    }
+    if (!allowInsecure && parsed.protocol !== 'https:') {
+      return 'Must use https:// unless "Allow plain HTTP" is checked.';
+    }
+    return null;
   }
 
   protected consumerReady(): boolean {
     const d = this.consumerDraft();
-    if (!d.name || !d.keyId) return false;
-    if (d.kind === 'ssh_file') return !!d.targetId && !!d.username && !!d.path;
-    if (!d.config || !d.config.trim()) return false;
-    try {
-      JSON.parse(d.config);
-      return true;
-    } catch {
-      return false;
+    if (!d.name.trim() || !d.keyId) return false;
+    switch (d.kind) {
+      case 'ssh_file':
+        return !!d.targetId && !!d.username.trim() && !!d.path.trim();
+      case 'file_drop':
+        return !!d.filePath.trim() && !this.absPathError(d.filePath);
+      case 'vault_kv':
+        return !!d.vaultAddress.trim() &&
+          !this.urlFieldError(d.vaultAddress, d.allowInsecure) &&
+          !!d.vaultPath.trim() &&
+          !!d.vaultToken.trim();
+      case 'kubernetes_secret':
+        return !!d.k8sApiServer.trim() &&
+          !this.urlFieldError(d.k8sApiServer, d.allowInsecure) &&
+          !!d.k8sNamespace.trim() &&
+          !!d.k8sSecretName.trim() &&
+          !!d.k8sToken.trim();
+      case 'webhook':
+        return !!d.webhookUrl.trim() && !this.urlFieldError(d.webhookUrl, d.allowInsecure);
+      case 'env_export':
+        return true;
+      default:
+        return false;
     }
   }
 
@@ -348,12 +566,17 @@ export class ClientsPage implements OnInit {
     if (!config) return '—';
 
     switch (c.kind) {
-      case 'ssh_file':
-        return config['path'] as string ?? '—';
+      case 'ssh_file': {
+        const targetId = config['target_id'] as string | undefined;
+        const serverName =
+          (targetId ? this.targets().find((t) => t.id === targetId)?.name : undefined) ??
+          (targetId ? targetId.slice(0, 8) : 'server');
+        return `${config['username'] ?? '?'}@${serverName}:${config['path'] ?? '?'}`;
+      }
       case 'vault_kv':
         return config['path'] as string ?? '—';
       case 'kubernetes_secret':
-        return `${config['namespace'] ?? 'default'}/${config['name'] ?? '?'}`;
+        return `${config['namespace'] ?? 'default'}/${config['secret_name'] ?? config['name'] ?? '?'}`;
       case 'webhook':
         return (config['url'] as string ?? '—').replace(/^https?:\/\//, '');
       case 'env_export':
@@ -361,43 +584,6 @@ export class ClientsPage implements OnInit {
         return config['path'] as string ?? '—';
       default:
         return JSON.stringify(config).substring(0, 60);
-    }
-  }
-
-  protected configExample(): string {
-    const draft = this.consumerDraft();
-    switch (draft.kind) {
-      case 'ssh_file':
-        return '{"target_id": "' + (this.targets()[0]?.id ?? '…') +
-          '", "username": "ec2-user", "path": "/home/ec2-user/.ssh/id_ed25519", "write_public": true}';
-      case 'vault_kv':
-        return '{"address": "https://vault:8200", "token": "…", "path": "secret/ci/deploy-key"}';
-      case 'kubernetes_secret':
-        return '{"namespace": "default", "name": "deploy-key", "key": "id_ed25519"}';
-      case 'webhook':
-        return '{"url": "https://ci.example.com/hooks/rotate-key"}';
-      default:
-        return '{"path": "/var/lib/skm/consumers/ci.pem"}';
-    }
-  }
-
-  protected configHelp(): string {
-    const draft = this.consumerDraft();
-    switch (draft.kind) {
-      case 'ssh_file':
-        return 'target_id is the server from the Servers page — copy its id from the URL or the list. ' +
-          'username is the login to write as; path is where the private key file goes. ' +
-          'Add "write_public": true to drop the matching .pub beside it, and "use_sudo": true if the path needs root.';
-      case 'vault_kv':
-        return 'The Vault address, a token that may write, and the KV v2 path to write to.';
-      case 'kubernetes_secret':
-        return 'The namespace and secret name, plus the field inside it to hold the key.';
-      case 'webhook':
-        return 'The URL to POST to. The request is signed so the receiver can check it came from SKM.';
-      case 'env_export':
-        return 'The path of the file to write. It is written so a shell can source it.';
-      default:
-        return 'The full path of the file to write on the SKM server.';
     }
   }
 
@@ -410,36 +596,56 @@ export class ClientsPage implements OnInit {
       next: (r) => {
         this.consumerPrincipals.set(r.items);
         if (!this.consumerDraft().username && r.items.length) {
-          this.consumerDraft.update(d => ({ ...d, username: r.items[0].username }));
+          this.updateDraft({ username: r.items[0].username });
         }
       },
-      error: (err: Error) => this.error.set(err.message),
+      error: (err: Error) => this.modalError.set(err.message),
     });
   }
 
   protected createConsumer(): void {
-    const draft = this.consumerDraft();
-    let config: Record<string, unknown> = {};
+    if (!this.consumerReady()) return;
+    const d = this.consumerDraft();
+    const config: Record<string, unknown> = {};
 
-    if (draft.kind === 'ssh_file') {
-      config = {
-        target_id: draft.targetId,
-        username: draft.username,
-        path: draft.path,
-      };
-      if (draft.writePublic) config['write_public'] = true;
-      if (draft.useSudo) config['use_sudo'] = true;
-      this.saveConsumer(config);
-      return;
-    }
-
-    if (draft.config.trim()) {
-      try {
-        config = JSON.parse(draft.config) as Record<string, unknown>;
-      } catch {
-        this.error.set('The settings are not valid JSON.');
-        return;
-      }
+    switch (d.kind) {
+      case 'ssh_file':
+        config['target_id'] = d.targetId;
+        config['username'] = d.username.trim();
+        config['path'] = d.path.trim();
+        if (d.writePublic) config['write_public'] = true;
+        if (d.useSudo) config['use_sudo'] = true;
+        break;
+      case 'file_drop':
+        config['path'] = d.filePath.trim();
+        if (d.writePublic) config['write_public'] = true;
+        break;
+      case 'vault_kv':
+        config['address'] = d.vaultAddress.trim();
+        config['mount'] = d.vaultMount.trim() || 'secret';
+        config['path'] = d.vaultPath.trim();
+        config['token'] = d.vaultToken;
+        if (d.privateKeyField.trim()) config['private_key_field'] = d.privateKeyField.trim();
+        if (d.publicKeyField.trim()) config['public_key_field'] = d.publicKeyField.trim();
+        if (d.allowInsecure) config['allow_insecure'] = true;
+        break;
+      case 'kubernetes_secret':
+        config['api_server'] = d.k8sApiServer.trim();
+        config['namespace'] = d.k8sNamespace.trim() || 'default';
+        config['secret_name'] = d.k8sSecretName.trim();
+        config['token'] = d.k8sToken;
+        if (d.privateKeyField.trim()) config['private_key_field'] = d.privateKeyField.trim();
+        if (d.publicKeyField.trim()) config['public_key_field'] = d.publicKeyField.trim();
+        if (d.allowInsecure) config['allow_insecure'] = true;
+        break;
+      case 'webhook':
+        config['url'] = d.webhookUrl.trim();
+        if (d.webhookToken.trim()) config['token'] = d.webhookToken.trim();
+        if (d.allowInsecure) config['allow_insecure'] = true;
+        break;
+      case 'env_export':
+        if (d.filePath.trim()) config['path'] = d.filePath.trim();
+        break;
     }
 
     this.saveConsumer(config);
@@ -448,8 +654,9 @@ export class ClientsPage implements OnInit {
   private saveConsumer(config: Record<string, unknown>): void {
     const draft = this.consumerDraft();
     this.busy.set(true);
+    this.modalError.set(null);
     this.api.createConsumer({
-      name: draft.name,
+      name: draft.name.trim(),
       kind: draft.kind,
       key_id: draft.keyId,
       config,
@@ -457,20 +664,14 @@ export class ClientsPage implements OnInit {
     }).subscribe({
       next: () => {
         this.busy.set(false);
-        this.error.set(null);
-        this.consumerDraft.set({
-          name: '', kind: 'ssh_file', keyId: '', config: '',
-          targetId: '', username: '', path: '', writePublic: true, useSudo: false,
-        });
-        this.consumerPrincipals.set([]);
-        this.showAddModal.set(false);
+        this.closeAddModal();
         this.notice.set('Client created.');
         setTimeout(() => this.notice.set(null), 3000);
         this.loadClients();
       },
       error: (err: Error) => {
         this.busy.set(false);
-        this.error.set(err.message);
+        this.modalError.set(err.message);
       },
     });
   }
@@ -497,19 +698,18 @@ export class ClientsPage implements OnInit {
     if (!consumerId || !this.changeKeyDraftKeyId()) return;
 
     this.busy.set(true);
+    this.modalError.set(null);
     this.api.rebindConsumer(consumerId, this.changeKeyDraftKeyId()).subscribe({
       next: () => {
         this.busy.set(false);
-        this.error.set(null);
-        this.showChangeKeyModal.set(false);
-        this.changeKeyDraftKeyId.set('');
+        this.closeChangeKeyModal();
         this.notice.set('Key changed and delivered.');
         setTimeout(() => this.notice.set(null), 3000);
         this.loadClients();
       },
       error: (err: Error) => {
         this.busy.set(false);
-        this.error.set(err.message);
+        this.modalError.set(err.message);
       },
     });
   }
@@ -541,4 +741,56 @@ export class ClientsPage implements OnInit {
   protected keyName(id: string): string {
     return this.keys().find((k) => k.id === id)?.name ?? id.slice(0, 8);
   }
+}
+
+interface ConsumerDraft {
+  name: string;
+  kind: string;
+  keyId: string;
+  targetId: string;
+  username: string;
+  path: string;
+  writePublic: boolean;
+  useSudo: boolean;
+  filePath: string;
+  vaultAddress: string;
+  vaultMount: string;
+  vaultPath: string;
+  vaultToken: string;
+  k8sApiServer: string;
+  k8sNamespace: string;
+  k8sSecretName: string;
+  k8sToken: string;
+  webhookUrl: string;
+  webhookToken: string;
+  privateKeyField: string;
+  publicKeyField: string;
+  allowInsecure: boolean;
+}
+
+function emptyConsumerDraft(): ConsumerDraft {
+  return {
+    name: '',
+    kind: 'ssh_file',
+    keyId: '',
+    targetId: '',
+    username: '',
+    path: '',
+    writePublic: true,
+    useSudo: false,
+    filePath: '',
+    vaultAddress: '',
+    vaultMount: 'secret',
+    vaultPath: '',
+    vaultToken: '',
+    k8sApiServer: '',
+    k8sNamespace: 'default',
+    k8sSecretName: '',
+    k8sToken: '',
+    webhookUrl: '',
+    webhookToken: '',
+    privateKeyField: '',
+    publicKeyField: '',
+    allowInsecure: false,
+  };
 }

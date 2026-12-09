@@ -19,7 +19,9 @@ import type { SystemStatus, VaultStatus } from '../../core/models';
     <div class="card">
       <div class="card-header"><h2>Vault</h2></div>
 
-      @if (vault(); as v) {
+      @if (!auth.can('vault.status')) {
+        <div class="empty">You do not have permission to view vault status.</div>
+      } @else if (vault(); as v) {
         <div class="row" style="margin-bottom: 0.8rem;">
           <span class="badge" [class.ok]="!v.sealed" [class.danger]="v.sealed">
             {{ v.sealed ? 'sealed' : 'unsealed' }}
@@ -55,7 +57,9 @@ import type { SystemStatus, VaultStatus } from '../../core/models';
     <div class="card" style="margin-bottom: 1.4rem;">
       <div class="card-header"><h2>System status</h2></div>
       <div class="card-body">
-        @if (status(); as st) {
+        @if (!auth.can('job.read')) {
+          <div class="empty">You do not have permission to view system status.</div>
+        } @else if (status(); as st) {
           <div class="grid cols-3">
             <div>
               <span class="label small faint">Scheduled work</span>
@@ -98,7 +102,9 @@ export class VaultSettings implements OnInit {
 
   ngOnInit(): void {
     this.loadVault();
-    this.api.status().subscribe({ next: (st) => this.status.set(st) });
+    if (this.auth.can('job.read')) {
+      this.api.status().subscribe({ next: (st) => this.status.set(st) });
+    }
   }
 
   protected runPending(): void {
@@ -109,6 +115,7 @@ export class VaultSettings implements OnInit {
   }
 
   private loadVault(): void {
+    if (!this.auth.can('vault.status')) return;
     this.api.vaultStatus().subscribe({
       next: (v) => this.vault.set(v),
       error: (err: Error) => this.error.set(err.message),

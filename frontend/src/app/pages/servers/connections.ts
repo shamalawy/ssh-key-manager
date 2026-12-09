@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
@@ -179,8 +179,8 @@ const KINDS: KindInfo[] = [
                   </div>
                 </span>
               </label>
-              <label class="choice" [class.chosen]="draft.source === 'managed'" [title]="keys().length === 0 ? 'Add a key under the Keys page first' : ''">
-                <input type="radio" name="source" value="managed" [(ngModel)]="draft.source" [disabled]="keys().length === 0" />
+              <label class="choice" [class.chosen]="draft.source === 'managed'" [title]="usableKeys().length === 0 ? 'Add an active private key under the Keys page first' : ''">
+                <input type="radio" name="source" value="managed" [(ngModel)]="draft.source" [disabled]="usableKeys().length === 0" />
                 <span>
                   <strong>Use a key SKM already manages</strong>
                   <div class="blurb">
@@ -214,7 +214,7 @@ const KINDS: KindInfo[] = [
                 <span class="label">Key</span>
                 <select [(ngModel)]="draft.keyId">
                   <option value="">— choose a key —</option>
-                  @for (k of keys(); track k.id) {
+                  @for (k of usableKeys(); track k.id) {
                     <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
                   }
                 </select>
@@ -254,6 +254,10 @@ export class ConnectionsPage implements OnInit {
   protected readonly credentials = signal<Credential[]>([]);
   protected readonly targets = signal<Target[]>([]);
   protected readonly keys = signal<ManagedKey[]>([]);
+  protected readonly usableKeys = computed(() =>
+    this.keys().filter((k) =>
+      k.has_private_key &&
+      !['revoked', 'compromised', 'retired', 'destroyed'].includes(k.status)));
 
   protected readonly loading = signal(true);
   protected readonly busy = signal(false);

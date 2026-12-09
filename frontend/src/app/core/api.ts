@@ -132,10 +132,11 @@ export class Api {
 
   // ---------------------------------------------------------------- keys ---
 
-  listKeys(filter: { status?: string[]; tag?: string[]; q?: string } = {}): Observable<ListResponse<ManagedKey>> {
+  listKeys(filter: { status?: string[]; tag?: string[]; expiring_in_days?: number; q?: string } = {}): Observable<ListResponse<ManagedKey>> {
     let params = new HttpParams().set('limit', '200');
     filter.status?.forEach((s) => (params = params.append('status', s)));
     filter.tag?.forEach((t) => (params = params.append('tag', t)));
+    if (filter.expiring_in_days != null) params = params.set('expiring_in_days', String(filter.expiring_in_days));
     if (filter.q) params = params.set('q', filter.q);
     return this.get<ListResponse<ManagedKey>>('/keys', params);
   }
@@ -172,10 +173,12 @@ export class Api {
 
   // ------------------------------------------------------------- targets ---
 
-  listTargets(filter: { kind?: string[]; tag?: string[]; q?: string } = {}): Observable<ListResponse<Target>> {
+  listTargets(filter: { kind?: string[]; tag?: string[]; health?: string; drift?: string; q?: string } = {}): Observable<ListResponse<Target>> {
     let params = new HttpParams().set('limit', '500');
     filter.kind?.forEach((k) => (params = params.append('kind', k)));
     filter.tag?.forEach((t) => (params = params.append('tag', t)));
+    if (filter.health) params = params.set('health', filter.health);
+    if (filter.drift) params = params.set('drift', filter.drift);
     if (filter.q) params = params.set('q', filter.q);
     return this.get<ListResponse<Target>>('/targets', params);
   }
