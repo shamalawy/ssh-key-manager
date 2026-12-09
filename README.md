@@ -38,6 +38,33 @@ hard error, not a warning. Overriding it takes an explicit flag.
 
 ---
 
+## Screenshots
+
+Captured against a seeded environment running the real Go binary and Angular UI:
+
+### Fleet Overview & Audit Feed
+![SKM Overview Dashboard](docs/screenshots/overview.png)
+
+### Key Vault & Lifecycle Badges
+![SKM Key Vault](docs/screenshots/keys.png)
+
+### Managed Servers & Dynamic Inventories
+![SKM Managed Servers](docs/screenshots/servers.png)
+
+### Guided Access Deployment & Live Verification
+![SKM Deploy Matrix](docs/screenshots/deploy.png)
+
+### Two-Wave Key Rotation
+![SKM Rotation Wizard](docs/screenshots/rotation.png)
+
+### Private-Key Client Sinks
+![SKM Client Sinks](docs/screenshots/clients.png)
+
+### Built-in Plain-English Documentation
+![SKM Built-in Documentation](docs/screenshots/docs.png)
+
+---
+
 ## Status
 
 Working and tested end to end against real PostgreSQL and real `sshd`:
@@ -137,11 +164,14 @@ authenticates with them. It is not mocked.
 One Go binary runs the API and serves the Angular build embedded via
 `//go:embed`. PostgreSQL is the only stateful dependency — no Redis, no broker.
 
-```
-Angular 21 SPA ──HTTP──> Go API ──> PostgreSQL
-                            │
-                            ├── vault (envelope encryption)
-                            └── connector registry ──SSH──> managed hosts
+```mermaid
+flowchart LR
+  UI["Browser UI (Angular 21)"] -->|HTTPS REST| Core["SKM Server (Go)"]
+  CLI["skmctl CLI"] -->|HTTPS REST| Core
+  Core --> DB["PostgreSQL (State & Job Queue)"]
+  Core --> Vault["Encrypted Vault (KEK / DEK)"]
+  Core -->|"Deploy & Verify (SSH / API)"| Servers["Public-Key Servers & Switches"]
+  Core -->|"Push Private Keys"| Clients["Client Sinks (SSH, Webhook, K8s, Vault)"]
 ```
 
 ### Envelope encryption
@@ -151,22 +181,64 @@ the DEK is wrapped by a key encryption key (KEK) held in memory. Rotating the
 KEK rewraps DEKs only — the key material itself is never re-encrypted, so
 rotation is cheap regardless of how much is stored.
 
+```mermaid
+flowchart LR
+  KEK["Master Key (KEK)"] -->|"Wraps / Unwraps"| DEK["Per-Key Random DEK"]
+  DEK -->|"AES-256-GCM (AAD bound to key ID & version)"| Cipher["Encrypted Private Key in DB"]
+```
+
 Every ciphertext is bound to its own row by additional authenticated data. An
 attacker with database write access cannot move one key's material onto another
 key's row and have it decrypt. There is a test that proves this.
 
 ### Rotation
 
-```
-planned → [approved] → staging → verifying → verified
-        → promoting → soaking → retiring → completed
-                    ↘ aborted / failed
+```mermaid
+flowchart LR
+  Plan["1. Plan Rotation"] --> Approve{"Approval Gate (Optional)"}
+  Approve --> Wave1["2. Stage & Verify Wave 1 Canaries"]
+  Wave1 --> Wave2["3. Stage & Verify Wave 2 Fleet"]
+  Wave2 --> Promote["4. Promote Client Sinks"]
+  Promote --> Soak["5. Soak Window"]
+  Soak --> Retire["6. Retire Old Key"]
+  Wave1 -.->|Failure| Abort["Abort (Old Key Kept Intact)"]
+  Wave2 -.->|Failure| Abort
+  Soak -.->|Issue Found| Abort
 ```
 
 Every transition is a database write followed by an enqueued job, never an
 in-memory step. Kill the server mid-rotation and a worker on any instance picks
 it up from where it stopped — that is the property the whole design exists for,
 and it is what rules out an in-memory queue.
+
+### Safe deploy & rollback
+
+Each deployment saves a pre-change backup, updates keys atomically (never
+leaving an empty `authorized_keys` file), and immediately tests the real login
+over SSH. If verification fails, SKM automatically restores the previous state.
+
+```mermaid
+flowchart LR
+  Plan["Compute Diff"] --> Backup["Save Pre-Deploy Snapshot"]
+  Backup --> Write["Atomic File / API Write"]
+  Write --> Verify{"Verify Live Login"}
+  Verify -->|Pass| Done["Mark Active & Audit"]
+  Verify -->|Fail| Rollback["Auto-Restore Previous Backup"]
+```
+
+### Fleet health & drift
+
+Background scanners reconcile what is actually installed on each server against
+what SKM expects, flagging missing keys, stale backups, or unmanaged extra keys.
+
+```mermaid
+flowchart LR
+  Scanner["Scheduled Scanner"] --> Probe["Read Live Keys from Hosts"]
+  Probe --> Compare{"Compare vs Expected State"}
+  Compare -->|Match| InSync["In Sync"]
+  Compare -->|"Missing or Changed"| Drift["Flag Drift & Alert"]
+  Compare -->|"Unknown Key Found"| Unmanaged["Flag Unmanaged Key"]
+```
 
 Two things the machine will not do. It never removes an old key from a target
 that did not verify the new one, so a partial failure leaves *more* access
@@ -498,6 +570,7 @@ integrations/     Ansible and Nornir plugins
 docs/
   guide.md        plain-English user & architecture guide with Mermaid diagrams
   connector-sdk.md connector extension guide
+  screenshots/    UI screenshots used in this README
 deploy/           Dockerfile, compose files, test fleet
 ```
 
