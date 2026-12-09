@@ -17,7 +17,7 @@ import { ConfirmHost } from '../shared/confirm';
 import { hasOpenModal, lockBodyScroll, unlockBodyScroll } from '../shared/modal';
 import { ToastHost } from '../shared/toast';
 
-type NavIcon = 'overview' | 'servers' | 'clients' | 'keys' | 'deploy' | 'rotation' | 'settings';
+type NavIcon = 'overview' | 'servers' | 'clients' | 'keys' | 'deploy' | 'rotation' | 'settings' | 'docs';
 
 interface NavItem {
   path: string;
@@ -142,6 +142,13 @@ interface NavItem {
                       <circle cx="10" cy="18" r="2" fill="var(--bg-raised)" />
                     </svg>
                   }
+                  @case ('docs') {
+                    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                      <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                    </svg>
+                  }
                 }
                 <span>{{ item.label }}</span>
               </a>
@@ -212,6 +219,7 @@ export class Shell implements OnDestroy {
       canShow: (a) => a.can('rotation.read'),
     },
     { path: '/settings', label: 'Settings', icon: 'settings' },
+    { path: '/docs', label: 'Docs', icon: 'docs' },
   ];
 
   protected readonly visibleNavigation = computed(() =>

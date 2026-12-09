@@ -124,6 +124,11 @@ export const routes: Routes = [
           },
         ],
       },
+      {
+        path: 'docs',
+        loadComponent: () => import('./pages/docs/docs').then((m) => m.DocsPage),
+        title: 'Documentation · SKM',
+      },
 
       // Paths from before the six-item navigation.
       { path: 'dashboard', redirectTo: 'overview' },
@@ -140,6 +145,8 @@ export const routes: Routes = [
       { path: 'jobs', redirectTo: 'settings/jobs' },
       { path: 'audit', redirectTo: 'settings/audit' },
       { path: 'api', redirectTo: 'settings/api' },
+      { path: 'guide', redirectTo: 'docs' },
+      { path: 'help', redirectTo: 'docs' },
     ],
   },
   { path: '**', redirectTo: '' },

@@ -1,0 +1,233 @@
+.docs-toolbar {
+  display: flex;
+  gap: 0.7rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 1.25rem;
+}
+
+.docs-toolbar input[type='search'] {
+  max-width: 24rem;
+}
+
+.docs-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.toc {
+  position: sticky;
+  top: 1rem;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  padding: 0.85rem 0.9rem;
+}
+
+.toc-title {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  margin: 0 0 0.55rem;
+}
+
+.toc a {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  padding: 0.28rem 0.35rem;
+  border-radius: var(--radius);
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  text-decoration: none;
+  line-height: 1.35;
+}
+
+.toc a:hover {
+  background: var(--bg-overlay);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.toc-num {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--accent);
+  flex: none;
+}
+
+.docs-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.3rem;
+}
+
+.doc-section {
+  scroll-margin-top: 1rem;
+}
+
+.doc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.65rem;
+}
+
+.doc-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0;
+}
+
+.sec-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.65rem;
+  height: 1.65rem;
+  border-radius: 50%;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  flex: none;
+}
+
+.lead {
+  margin: 0 0 0.95rem;
+  color: var(--text-muted);
+  font-size: 0.94rem;
+}
+
+.diagram-card {
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem;
+  margin: 0.9rem 0 1rem;
+}
+
+.diagram-caption {
+  font-size: 0.78rem;
+  color: var(--text-faint);
+  margin: 0.55rem 0 0;
+}
+
+.diagram-card svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.rule-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.75rem;
+  margin: 0.8rem 0;
+}
+
+.mini-card {
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 0.8rem 0.9rem;
+}
+
+.mini-card h3 {
+  font-size: 0.9rem;
+  margin: 0 0 0.3rem;
+  color: var(--text);
+}
+
+.mini-card p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.doc-list {
+  margin: 0.5rem 0 0.8rem;
+  padding-left: 1.25rem;
+}
+
+.doc-list li {
+  margin-bottom: 0.42rem;
+  color: var(--text-muted);
+}
+
+.doc-list strong {
+  color: var(--text);
+}
+
+.callout {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-bg);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  padding: 0.65rem 0.9rem;
+  margin: 0.85rem 0 0;
+  font-size: 0.86rem;
+}
+
+.callout.warn {
+  border-left-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.callout.ok {
+  border-left-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.quick-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.85rem;
+}
+
+.cli-box {
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.7rem 0.9rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  overflow-x: auto;
+  margin: 0.6rem 0 0;
+  white-space: pre;
+}
+
+@media (max-width: 960px) {
+  .docs-layout {
+    grid-template-columns: 1fr;
+    gap: 1rem;
+  }
+
+  .toc {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    align-items: center;
+  }
+
+  .toc-title {
+    width: 100%;
+    margin-bottom: 0.25rem;
+  }
+
+  .toc a {
+    border: 1px solid var(--border-soft);
+    background: var(--bg-sunken);
+    padding: 0.25rem 0.55rem;
+    font-size: 0.8rem;
+  }
+}
