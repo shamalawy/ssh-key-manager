@@ -11,6 +11,8 @@ and a CLI, deployed as two containers.
 make secrets && make up      # http://localhost:8090
 ```
 
+> **Plain-English guide with diagrams:** See [docs/guide.md](docs/guide.md) (or click **Docs** in the web UI sidebar) for a feature-by-feature walkthrough covering every screen, security control, rotation state, and CLI command.
+
 ---
 
 ## The problem it solves
@@ -55,13 +57,15 @@ Working and tested end to end against real PostgreSQL and real `sshd`:
 | Policy-driven rotation scheduling with a stdlib cron parser | complete |
 | Drift detection, auto-heal, and the unmanaged-key inventory | complete |
 | Connectors: `linux`, `netdev`, `git`, `exec` | complete |
-| Consumers: file drop, Vault KV, Kubernetes Secret, webhook, pull | complete |
-| Signed webhooks with retries, and an SSE event stream | complete |
-| Encrypted vault export, verify, and restore | complete |
-| User administration, roles, and scoped API tokens | complete |
+| Consumers: `ssh_file`, file drop, Vault KV, K8s Secret, webhook, pull | complete |
+| Vault-encrypted consumer secrets & path-confined backup restore | complete |
+| Signed webhooks with custom headers, test delivery, retries, SSE stream | complete |
+| Encrypted vault export, verify, step-up download, and restore | complete |
+| User administration, active sessions, roles, and scoped API tokens | complete |
 | Second factor with a scannable QR code and recovery codes | complete |
 | OpenAPI 3.1 document and a browsable API reference | complete |
-| Web interface: seven screens | complete |
+| Web interface: eight screens (including in-app Docs with diagrams) | complete |
+| Frontend Vitest unit test suite + CI pipeline | complete |
 | Ansible and Nornir integrations | complete |
 | Docker Compose deployment | complete |
 
@@ -117,7 +121,8 @@ make dev-frontend    # Angular dev server on :4200, proxying /api
 ### Test
 
 ```bash
-make test              # unit tests only, no Docker needed
+make test              # Go unit tests only, no Docker needed
+make test-frontend     # Angular Vitest unit tests
 make test-all          # everything, with the race detector
 make check             # lint + security invariants + unit tests
 ```
@@ -255,6 +260,17 @@ risk and a surprise.
   requires a dedicated permission, a second factor verified within five minutes,
   and a stated reason. The audit entry is written *before* the material is
   returned — if the log cannot be written, the reveal does not happen.
+- **Step-up 2FA guards every sensitive action:** Key reveal, snapshot rollback,
+  full backup creation, archive download, archive restore, and KEK rotation all
+  require recent TOTP verification and reject API tokens by design.
+- **HTTP consumer secrets and backup paths are protected:** Credentials for
+  `vault_kv`, `kubernetes_secret`, and `webhook` clients are envelope-encrypted
+  in the vault (never stored or returned in plaintext), outbound URLs require HTTPS
+  with SSRF protection (`netguard`), and file-path restores are lexically and
+  symlink-confined within `SKM_BACKUP_DIR`.
+- **Sessions are opaque tokens in `HttpOnly` cookies** — stored hashed, revocable
+  individually from Settings → Account, and revoked automatically across other
+  sessions when a password changes.
 - **Break-glass keys are gated separately** from ordinary keys, so emergency
   access can be alerted on differently.
 - **The audit log is append-only at the database level** (a trigger rejects
@@ -270,21 +286,23 @@ risk and a surprise.
 
 ### The web interface
 
-Seven places to be, all built on the same REST API — there is no privileged
+Eight places to be, all built on the same REST API — there is no privileged
 path the interface uses and the API does not have. The interface uses plain
-words; the API keeps its own nouns (in brackets). The model is one sentence:
-**a key's public half is deployed to servers; its private half is deployed to
-clients** — and both are done in bulk with checkboxes.
+words (for example, `deployed & verified`, `deployed`, `not applied`, `failed`);
+the API keeps its own nouns (in brackets). The model is one sentence: **a key's
+public half is deployed to servers; its private half is deployed to clients** —
+and both are done in bulk with checkboxes.
 
 | Screen | What it is for |
 |---|---|
 | Overview | A get-started checklist, expiring keys, deploys out of sync, unreachable servers, failed jobs |
 | Servers | Servers [targets] and their logins [principals]; saved connections [credentials]; fleet health: out-of-sync checks, "fix automatically", and keys SKM did not deploy [discovered keys] |
-| Clients | Anything that needs the private key [consumers]: a CI secret store, a Vault path, a Kubernetes Secret, a file on a host |
-| Keys | Generate, import, reveal (gated), revoke, delete; break-glass keys |
+| Clients | Anything that needs the private key [consumers]: SSH host files, HashiCorp Vault, Kubernetes Secrets, webhooks, server files, pull scripts |
+| Keys | Generate, import, edit, reveal (gated), revoke/compromised, delete; break-glass keys |
 | Deploy | Pick a key, then: public key → tick servers/logins, check the diff, apply, roll back in place [assignments + deploy + rollback]; private key → tick clients, deploy [consumer rebind/deliver] |
-| Rotation | Rotate a key with five visible phases (planned, staging, verifying, soaking, retiring); schedules [rotation policies] |
-| Settings | Account and second factor, users and API tokens, backups, jobs, audit trail, notifications [webhooks], API reference, vault |
+| Rotation | Rotate a key with visible live phases (planned, staging, verifying, soaking, retiring); schedules [rotation policies] with cron preview |
+| Settings | Account, active sessions, and 2FA; Users & tokens; Backups; Jobs (with retry & live logs); Audit trail (filtered + CSV/JSON export); Notifications [webhooks] (custom headers, test delivery, replay); API reference; Vault |
+| Docs | Built-in plain-English documentation with 10 offline SVG diagrams and keyword search covering every feature (`/docs`) |
 
 An account flagged to change its password can do nothing else until it has:
 the interface sends it to a change-password page and the API answers
@@ -380,9 +398,16 @@ stored private key** — there is no recovery path, by design.
 ```bash
 skmctl login -u admin
 skmctl keys create web-fleet --algorithm ed25519 --valid-days 90
+skmctl keys edit <key-id> --tag prod --clear-expiry
+skmctl keys revoke <key-id> --compromised --reason "rotated early"
 skmctl targets list
+skmctl targets add web-01 --address 10.0.0.5 --kind linux --canary
+skmctl targets logins add <target-id> deploy --sudo
+skmctl credentials add prod-conn --kind ssh_key --username deploy --secret-file ./id.pem
+skmctl clients add ci-store --kind vault_kv --key <key-id> --config '{"address":"https://vault.example:8200","mount":"secret","path":"ssh/prod"}'
 skmctl deploy --target <id> --principal <id> --dry-run   # shows the diff
 skmctl deploy --target <id> --principal <id>             # applies and verifies
+skmctl webhooks list
 skmctl audit verify                                       # exits 2 if the chain is broken
 ```
 
@@ -463,17 +488,21 @@ backend/
     events/       SSE bus and signed webhook delivery
     jobs/         worker pool and leader-elected scheduler
     keys/         generation, import, authorized_keys parsing
+    netguard/     SSRF IP blocking for outbound webhooks and HTTP consumers
     service/      key, deploy, rotation, reconcile, backup, and auth services
     store/        SQL repositories
     sshx/         SSH with mandatory host key verification
     vault/        envelope encryption
-frontend/         Angular 21, standalone, zoneless, signals
+frontend/         Angular 21, standalone, zoneless, signals, Vitest
 integrations/     Ansible and Nornir plugins
-docs/             connector SDK
+docs/
+  guide.md        plain-English user & architecture guide with Mermaid diagrams
+  connector-sdk.md connector extension guide
 deploy/           Dockerfile, compose files, test fleet
 ```
 
-See [docs/connector-sdk.md](docs/connector-sdk.md) to add support for a target
+See [docs/guide.md](docs/guide.md) for the full user and architecture guide,
+[docs/connector-sdk.md](docs/connector-sdk.md) to add support for a target
 class SKM does not cover, and [integrations/](integrations/README.md) for
 Ansible and Nornir.
 
