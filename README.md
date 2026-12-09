@@ -135,7 +135,7 @@ docker pull ghcr.io/shamalawy/ssh-key-manager:latest
 ```
 
 `deploy/docker-compose.yml` builds from source. To run the published image
-instead, replace its `build:` block with `image: ghcr.io/shamalawy/ssh-key-manager:1.1.0`.
+instead, replace its `build:` block with `image: ghcr.io/shamalawy/ssh-key-manager:1.2.0`.
 
 ### Develop
 
