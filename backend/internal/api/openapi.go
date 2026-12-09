@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/shamalawy/ssh-key-manager/backend/internal/events"
@@ -90,12 +91,13 @@ automation, mint an API token instead: it begins skmt_, it can be narrowed
 below the rights of the account behind it, and it can be revoked without
 disturbing anyone's session. Send either as Authorization: Bearer <token>.
 
-Second factors. A handful of routes — revealing a private key, taking a full
-backup, restoring one, rotating the master key — need a second factor verified
-in the recent past, not merely at sign-in. Call POST /api/v1/auth/step-up
-first. API tokens carry no second factor and so cannot use these routes at all,
-which is deliberate: step-up exists so a person confirms a dangerous action in
-the moment, and a value sitting in a CI variable confirms nothing.
+Second factors. A handful of routes — revealing a private key, taking or
+downloading a full backup, restoring a backup, rolling back a snapshot, or
+rotating the master key — need a second factor verified in the recent past, not
+merely at sign-in. Call POST /api/v1/auth/step-up first. API tokens carry no
+second factor and so cannot use these routes at all, which is deliberate:
+step-up exists so a person confirms a dangerous action in the moment, and a
+value sitting in a CI variable confirms nothing.
 
 Errors. Failures return {"error": {"code": "...", "message": "..."}} with a
 status that means what it says: 400 for a request you can fix, 403 for a
@@ -162,7 +164,7 @@ func parametersFor(route Route) []map[string]any {
 			schema = map[string]any{"type": "array", "items": map[string]any{"type": jsonType(p.Type)}}
 		}
 		out = append(out, map[string]any{
-			"name": p.Name, "in": "query", "required": false,
+			"name": p.Name, "in": "query", "required": p.Required,
 			"schema": schema, "description": p.Description,
 		})
 	}
@@ -214,26 +216,65 @@ func jsonType(t string) string {
 func responsesFor(route Route) map[string]any {
 	ok := "200"
 	description := "Success."
-	switch route.Method {
-	case http.MethodPost:
-		if strings.Count(route.Path, "/") == 3 && len(pathParams(route.Path)) == 0 {
-			ok = "201"
+	if route.SuccessStatus != 0 {
+		ok = strconv.Itoa(route.SuccessStatus)
+		switch route.SuccessStatus {
+		case http.StatusCreated:
 			description = "Created."
+		case http.StatusAccepted:
+			description = "Accepted."
+		case http.StatusNoContent:
+			description = "No content."
+		default:
+			description = "Success."
 		}
-	case http.MethodDelete:
-		ok = "204"
-		description = "Deleted."
+	} else {
+		switch route.Method {
+		case http.MethodPost:
+			if strings.Count(route.Path, "/") == 3 && len(pathParams(route.Path)) == 0 {
+				ok = "201"
+				description = "Created."
+			}
+		case http.MethodDelete:
+			ok = "204"
+			description = "Deleted."
+		}
+	}
+
+	okEntry := map[string]any{"description": description}
+	if route.Return != "" && ok != "204" && route.Path != "/api/v1/docs" && route.Path != "/api/v1/events/stream" {
+		okEntry["content"] = map[string]any{
+			"application/json": map[string]any{
+				"schema": map[string]any{
+					"type":        "object",
+					"description": route.Return,
+				},
+			},
+		}
 	}
 
 	out := map[string]any{
-		ok: map[string]any{"description": description},
+		ok: okEntry,
+	}
+	if route.Path == "/readyz" {
+		out["503"] = map[string]any{"description": "Database unreachable or vault sealed."}
+	}
+	if route.Path == "/api/v1/reconcile" {
+		out["202"] = map[string]any{"description": "Queued as an asynchronous job when async is true."}
 	}
 	if !route.Public {
 		out["401"] = map[string]any{"description": "Missing, expired, or revoked credential."}
-		out["403"] = map[string]any{"description": "Authenticated, but not permitted."}
+		if route.StepUp {
+			out["403"] = map[string]any{"description": "Authenticated, but not permitted or recent second-factor step-up required."}
+		} else {
+			out["403"] = map[string]any{"description": "Authenticated, but not permitted."}
+		}
 	}
 	if len(route.Body) > 0 || len(route.Query) > 0 {
 		out["400"] = map[string]any{"description": "The request is malformed or a value is out of range."}
+	}
+	if len(pathParams(route.Path)) > 0 {
+		out["404"] = map[string]any{"description": "Resource not found."}
 	}
 	return out
 }

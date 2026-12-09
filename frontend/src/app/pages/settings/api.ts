@@ -5,6 +5,7 @@ import { Api } from '../../core/api';
 import type { OpenApiDoc, OpenApiOperation, OpenApiParam } from '../../core/models';
 import { Alerts } from '../../shared/alerts';
 import { Clipboard } from '../../shared/clipboard';
+import { plural } from '../../shared/format';
 
 /** One endpoint, flattened out of the OpenAPI document for rendering. */
 interface Endpoint {
@@ -60,6 +61,11 @@ interface Endpoint {
     td.n { font-family: var(--mono); white-space: nowrap; }
     td.t { font-family: var(--mono); font-size: 0.78rem; color: var(--text-dim); white-space: nowrap; }
     .req { color: var(--danger); font-size: 0.72rem; }
+    .resp-code { font-family: var(--mono); font-size: 0.76rem; font-weight: 600;
+                 padding: 0.12rem 0.45rem; border-radius: 4px; display: inline-block; }
+    .resp-code.ok { background: rgba(var(--ok-rgb), 0.14); color: var(--ok); }
+    .resp-code.warn { background: rgba(var(--danger-rgb), 0.12); color: var(--warn); }
+    .resp-code.danger { background: rgba(var(--danger-rgb), 0.16); color: var(--danger); }
     pre { background: var(--bg-sunken); border: 1px solid var(--border-soft);
           border-radius: var(--radius-md); padding: 0.7rem 0.9rem; overflow-x: auto;
           font-family: var(--mono); font-size: 0.78rem; margin: 0.4rem 0 0; }
@@ -69,10 +75,11 @@ interface Endpoint {
     .spacer { flex: 1; }
   `],
   template: `
-    <p class="muted" style="margin-bottom: 1.2rem;">Interactive API reference, auto-generated from the server.</p>
+    <p class="muted" style="margin-bottom: 1.2rem;">API reference, generated from the server's route table.</p>
 
     <div class="row" style="align-items: center; margin-bottom: 1.2rem;">
       <a class="ghost sm" href="/api/v1/openapi.json" target="_blank" rel="noopener">openapi.json</a>
+      <a class="ghost sm" href="/api/v1/docs" target="_blank" rel="noopener">Standalone HTML</a>
     </div>
 
     <skm-alerts [error]="error" />
@@ -81,7 +88,7 @@ interface Endpoint {
       <input type="search" placeholder="Filter by path, summary, or permission…"
              [(ngModel)]="query" (ngModelChange)="filter.set($event)" name="q" />
       <span class="spacer"></span>
-      <span class="small faint">{{ shown().length }} of {{ endpoints().length }} endpoints</span>
+      <span class="small faint">{{ shown().length }} of {{ plural(endpoints().length, 'endpoint') }}</span>
     </div>
 
     @if (doc(); as d) {
@@ -129,8 +136,9 @@ interface Endpoint {
                             <thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead>
                             <tbody>
                               @for (p of params(e, 'query'); track p.name) {
-                                <tr><td class="n">{{ p.name }}</td>
-                                    <td class="t">{{ p.schema.type }}</td>
+                                <tr><td class="n">{{ p.name }}
+                                        @if (p.required) { <span class="req">required</span> }</td>
+                                    <td class="t">{{ schemaType(p.schema) }}</td>
                                     <td>{{ p.description }}</td></tr>
                               }
                             </tbody>
@@ -150,6 +158,26 @@ interface Endpoint {
                                       @if (f.required) { <span class="req">required</span> }</td>
                                   <td class="t">{{ f.type }}</td>
                                   <td>{{ f.description }}</td>
+                                </tr>
+                              }
+                            </tbody>
+                          </table>
+                        </div>
+                      }
+
+                      @if (responses(e).length) {
+                        <div class="lbl">Responses</div>
+                        <div class="table-wrap">
+                          <table>
+                            <thead><tr><th>Status</th><th>Description</th></tr></thead>
+                            <tbody>
+                              @for (r of responses(e); track r.code) {
+                                <tr>
+                                  <td class="n"><span class="resp-code" [class]="statusTone(r.code)">{{ r.code }}</span></td>
+                                  <td>
+                                    {{ r.description }}
+                                    @if (r.schema) { <code class="mono small" style="margin-left: 0.4rem;">{{ r.schema }}</code> }
+                                  </td>
                                 </tr>
                               }
                             </tbody>
@@ -178,6 +206,7 @@ interface Endpoint {
 export class ApiDocsPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly clipboard = inject(Clipboard);
+  protected readonly plural = plural;
 
   protected readonly doc = signal<OpenApiDoc | null>(null);
   protected readonly error = signal<string | null>(null);
@@ -249,17 +278,44 @@ export class ApiDocsPage implements OnInit {
     const required = new Set(schema.required ?? []);
     return Object.entries(schema.properties).map(([name, prop]) => ({
       name,
-      type: prop.type,
+      type: this.schemaType(prop),
       description: prop.description,
       required: required.has(name),
     }));
+  }
+
+  protected schemaType(schema: { type: string; items?: { type: string } }): string {
+    if (schema.type === 'array' && schema.items?.type) {
+      return `${schema.items.type}[]`;
+    }
+    return schema.type;
+  }
+
+  protected responses(e: Endpoint): { code: string; description: string; schema?: string }[] {
+    if (!e.op.responses) return [];
+    return Object.entries(e.op.responses)
+      .sort(([a], [b]) => Number(a) - Number(b))
+      .map(([code, resp]) => ({
+        code,
+        description: resp.description,
+        schema: resp.content?.['application/json']?.schema?.description,
+      }));
+  }
+
+  protected statusTone(code: string): string {
+    if (code.startsWith('2')) return 'ok';
+    if (code.startsWith('5')) return 'danger';
+    return 'warn';
   }
 
   /** A copyable example, built the same way the server's own page builds one. */
   protected curl(e: Endpoint): string {
     const lines = ['curl -sS'];
     if (e.method !== 'GET') lines[0] += ` -X ${e.method}`;
-    lines.push(`  -H 'Authorization: Bearer $SKM_TOKEN'`);
+    const isPublic = Array.isArray(e.op.security) && e.op.security.length === 0;
+    if (!isPublic) {
+      lines.push(`  -H 'Authorization: Bearer $SKM_TOKEN'`);
+    }
 
     const fields = this.bodyFields(e).filter((f) => f.required);
     if (fields.length) {
@@ -267,12 +323,15 @@ export class ApiDocsPage implements OnInit {
       const body = fields.map((f) => `"${f.name}": ${sample(f.type)}`).join(', ');
       lines.push(`  -d '{${body}}'`);
     }
-    lines.push(`  "$SKM_URL${e.path}"`);
+    const reqQuery = this.params(e, 'query').filter((p) => p.required);
+    const qs = reqQuery.length ? `?${reqQuery.map((p) => `${p.name}=…`).join('&')}` : '';
+    lines.push(`  "$SKM_URL${e.path}${qs}"`);
     return lines.join(' \\\n');
   }
 }
 
 function sample(type: string): string {
+  if (type.endsWith('[]')) return '["…"]';
   switch (type) {
     case 'boolean': return 'true';
     case 'integer': return '0';

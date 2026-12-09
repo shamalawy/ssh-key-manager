@@ -118,11 +118,12 @@ func TestStepUpRoutesAreTheSensitiveOnes(t *testing.T) {
 	// that every route emitting or accepting whole private keys is gated by a
 	// second factor. Adding a new one without the gate should fail here.
 	want := map[string]bool{
-		"POST /api/v1/keys/{id}/reveal":     true,
-		"POST /api/v1/backups":              true,
-		"GET /api/v1/backups/{id}/download": true,
-		"POST /api/v1/restore":              true,
-		"POST /api/v1/vault/rotate-kek":     true,
+		"POST /api/v1/keys/{id}/reveal":      true,
+		"POST /api/v1/rollback/{snapshotId}": true,
+		"POST /api/v1/backups":               true,
+		"GET /api/v1/backups/{id}/download":  true,
+		"POST /api/v1/restore":               true,
+		"POST /api/v1/vault/rotate-kek":      true,
 	}
 
 	s := &Server{}
@@ -155,9 +156,155 @@ func TestDocsPageRenders(t *testing.T) {
 			t.Errorf("the reference page pulls in %q", forbidden)
 		}
 	}
-	for _, want := range []string{"/api/v1/keys", "second factor", "openapi.json"} {
+	for _, want := range []string{"/api/v1/keys", "second factor", "openapi.json", "Responses"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the reference page is missing %q", want)
 		}
+	}
+}
+
+func TestOpenAPIPhase7Accuracy(t *testing.T) {
+	s := &Server{}
+	rec := httptest.NewRecorder()
+	s.handleOpenAPI(rec, httptest.NewRequest(http.MethodGet, "/api/v1/openapi.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Description string `json:"description"`
+			Parameters  []struct {
+				Name     string `json:"name"`
+				In       string `json:"in"`
+				Required bool   `json:"required"`
+			} `json:"parameters"`
+			RequestBody *struct {
+				Content map[string]struct {
+					Schema struct {
+						Required   []string `json:"required"`
+						Properties map[string]struct {
+							Type        string `json:"type"`
+							Description string `json:"description"`
+							Items       *struct {
+								Type string `json:"type"`
+							} `json:"items"`
+						} `json:"properties"`
+					} `json:"schema"`
+				} `json:"content"`
+			} `json:"requestBody"`
+			Responses map[string]struct {
+				Description string `json:"description"`
+			} `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("unmarshal openapi: %v", err)
+	}
+
+	preview := doc.Paths["/api/v1/rotation-policies/preview"]["get"]
+	var foundExpr, foundCron, foundCount bool
+	for _, p := range preview.Parameters {
+		switch p.Name {
+		case "expr":
+			foundExpr = true
+			if !p.Required {
+				t.Errorf("preview expr query parameter should be marked required")
+			}
+		case "cron":
+			foundCron = true
+		case "count":
+			foundCount = true
+		}
+	}
+	if !foundExpr || foundCron || foundCount {
+		t.Errorf("preview query params mismatch: foundExpr=%v foundCron=%v foundCount=%v", foundExpr, foundCron, foundCount)
+	}
+
+	consumerPost := doc.Paths["/api/v1/consumers"]["post"]
+	kindProp := consumerPost.RequestBody.Content["application/json"].Schema.Properties["kind"]
+	if !strings.Contains(kindProp.Description, "ssh_file") {
+		t.Errorf("POST /api/v1/consumers kind description = %q, want ssh_file", kindProp.Description)
+	}
+
+	assignPost := doc.Paths["/api/v1/assignments"]["post"]
+	optProp := assignPost.RequestBody.Content["application/json"].Schema.Properties["options"]
+	if optProp.Type != "array" || optProp.Items == nil || optProp.Items.Type != "string" {
+		t.Errorf("POST /api/v1/assignments options schema = %+v, want array of string", optProp)
+	}
+
+	assignList := doc.Paths["/api/v1/assignments"]["get"]
+	assignParams := map[string]bool{}
+	for _, p := range assignList.Parameters {
+		assignParams[p.Name] = true
+	}
+	for _, want := range []string{"key_id", "target_id", "drifted", "limit", "offset"} {
+		if !assignParams[want] {
+			t.Errorf("GET /api/v1/assignments missing query param %q", want)
+		}
+	}
+	if assignParams["state"] {
+		t.Errorf("GET /api/v1/assignments still lists nonexistent 'state' query param")
+	}
+
+	rollbackPost := doc.Paths["/api/v1/rollback/{snapshotId}"]["post"]
+	if !strings.Contains(rollbackPost.Description, "second factor") {
+		t.Errorf("rollback description missing second factor note: %q", rollbackPost.Description)
+	}
+	if !strings.Contains(rollbackPost.Responses["403"].Description, "step-up") {
+		t.Errorf("rollback 403 description = %q, want step-up mention", rollbackPost.Responses["403"].Description)
+	}
+
+	credPost := doc.Paths["/api/v1/credentials"]["post"]
+	credSchema := credPost.RequestBody.Content["application/json"].Schema
+	for _, req := range credSchema.Required {
+		if req == "secret" {
+			t.Errorf("POST /api/v1/credentials should not unconditionally require secret")
+		}
+	}
+	if !strings.Contains(credSchema.Properties["secret"].Description, "key_id") {
+		t.Errorf("POST /api/v1/credentials secret description = %q, want key_id note", credSchema.Properties["secret"].Description)
+	}
+
+	if _, ok := doc.Paths["/api/v1/deploy"]["post"].Responses["200"]; !ok {
+		t.Errorf("POST /api/v1/deploy missing 200 response")
+	}
+	if _, ok := doc.Paths["/api/v1/restore"]["post"].Responses["200"]; !ok {
+		t.Errorf("POST /api/v1/restore missing 200 response")
+	}
+	reconcileResps := doc.Paths["/api/v1/reconcile"]["post"].Responses
+	if _, ok := reconcileResps["200"]; !ok {
+		t.Errorf("POST /api/v1/reconcile missing 200 response")
+	}
+	if _, ok := reconcileResps["202"]; !ok {
+		t.Errorf("POST /api/v1/reconcile missing 202 response")
+	}
+	if _, ok := doc.Paths["/api/v1/keys/import"]["post"].Responses["201"]; !ok {
+		t.Errorf("POST /api/v1/keys/import missing 201 response")
+	}
+	if _, ok := doc.Paths["/api/v1/rotations/{id}/start"]["post"].Responses["202"]; !ok {
+		t.Errorf("POST /api/v1/rotations/{id}/start missing 202 response")
+	}
+	readyzResps := doc.Paths["/readyz"]["get"].Responses
+	if _, ok := readyzResps["200"]; !ok {
+		t.Errorf("GET /readyz missing 200 response")
+	}
+	if _, ok := readyzResps["503"]; !ok {
+		t.Errorf("GET /readyz missing 503 response")
+	}
+
+	jobsParams := map[string]bool{}
+	for _, p := range doc.Paths["/api/v1/jobs"]["get"].Parameters {
+		jobsParams[p.Name] = true
+	}
+	if !jobsParams["rotation_id"] {
+		t.Errorf("GET /api/v1/jobs missing rotation_id query param")
+	}
+	consumerParams := map[string]bool{}
+	for _, p := range doc.Paths["/api/v1/consumers"]["get"].Parameters {
+		consumerParams[p.Name] = true
+	}
+	if !consumerParams["key_id"] {
+		t.Errorf("GET /api/v1/consumers missing key_id query param")
 	}
 }

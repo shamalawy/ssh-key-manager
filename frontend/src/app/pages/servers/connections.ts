@@ -79,8 +79,8 @@ const KINDS: KindInfo[] = [
         <div class="empty"><span class="spinner"></span> Loading…</div>
       } @else if (credentials().length === 0) {
         <div class="empty">
-          No connections yet. Add one — for an EC2 instance, choose
-          <strong>Private key</strong> and paste the <code>.pem</code> AWS gave you.
+          No connections yet. Press <strong>Add connection</strong> above — for key-based
+          SSH login, choose <strong>SSH private key</strong> and upload or paste your key file.
         </div>
       } @else {
         <div class="table-wrap">

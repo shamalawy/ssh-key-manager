@@ -598,11 +598,18 @@ export interface OpenApiOperation {
   summary: string;
   description: string;
   operationId: string;
+  security?: Record<string, string[]>[];
   parameters?: OpenApiParam[];
   requestBody?: {
     required: boolean;
     content: { 'application/json': { schema: OpenApiSchema } };
   };
+  responses?: Record<string, OpenApiResponse>;
+}
+
+export interface OpenApiResponse {
+  description: string;
+  content?: Record<string, { schema?: OpenApiSchema }>;
 }
 
 export interface OpenApiParam {
@@ -610,11 +617,12 @@ export interface OpenApiParam {
   in: 'path' | 'query';
   required: boolean;
   description: string;
-  schema: { type: string };
+  schema: { type: string; items?: { type: string } };
 }
 
 export interface OpenApiSchema {
   type: string;
+  description?: string;
   required?: string[];
-  properties?: Record<string, { type: string; description: string }>;
+  properties?: Record<string, { type: string; description: string; items?: { type: string } }>;
 }

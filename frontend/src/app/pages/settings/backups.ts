@@ -7,6 +7,7 @@ import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
+import { plural } from '../../shared/format';
 import { StepUp } from '../../shared/stepup';
 import type { Backup, BackupVerification } from '../../core/models';
 
@@ -179,8 +180,8 @@ import type { Backup, BackupVerification } from '../../core/models';
         </div>
         <div class="card-body">
           <p class="small">
-            {{ v.keys_decrypted }} of {{ v.key_count }} private keys decrypted and matched
-            their recorded fingerprints. {{ v.target_count }} server(s) in the archive.
+            {{ v.keys_decrypted }} of {{ plural(v.key_count, 'private key') }} decrypted and matched
+            their recorded fingerprints. {{ plural(v.target_count, 'server') }} in the archive.
           </p>
           <p class="small faint">
             "The backup ran" and "the backup can be restored" are different
@@ -200,7 +201,7 @@ import type { Backup, BackupVerification } from '../../core/models';
         <div class="card-header"><h2>Restore</h2></div>
         <div class="card-body">
           <p>
-            Restored {{ r.keys_restored }} key(s); skipped {{ r.keys_skipped }} already present.
+            Restored {{ plural(r.keys_restored, 'key') }}; skipped {{ r.keys_skipped }} already present.
           </p>
           <p class="small faint">
             Existing keys are never overwritten — a restore that replaced a live
@@ -219,6 +220,7 @@ import type { Backup, BackupVerification } from '../../core/models';
 export class BackupsPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  protected readonly plural = plural;
   private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
 
@@ -271,7 +273,7 @@ export class BackupsPage implements OnInit {
     }).subscribe({
       next: (b) => {
         this.busy.set(false);
-        this.notice.set(`Wrote ${b.key_count} key(s) to ${b.location}.`);
+        this.notice.set(`Wrote ${plural(b.key_count, 'key')} to ${b.location}.`);
         // The passphrase must not linger in the page after it has been used.
         this.passphrase = '';
         this.passphraseConfirm = '';

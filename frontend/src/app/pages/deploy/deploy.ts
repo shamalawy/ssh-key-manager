@@ -8,6 +8,7 @@ import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { actualStateLabel, desiredStateLabel, plural } from '../../shared/format';
 import { Modal } from '../../shared/modal';
 import { StepUp } from '../../shared/stepup';
 import type { Assignment, Consumer, DeployResult, ManagedKey, Principal, Target } from '../../core/models';
@@ -87,7 +88,7 @@ interface TableRow {
 
         @if (selectedKey(); as key) {
           <p class="small faint" style="margin-top: 0.5rem;">
-            {{ key.name }} · {{ key.algorithm }} · deployed on {{ assignmentCountForKey() }} logins
+            {{ key.name }} · {{ key.algorithm }} · deployed on {{ plural(assignmentCountForKey(), 'login') }}
           </p>
         }
       </div>
@@ -156,7 +157,7 @@ interface TableRow {
                           <td class="state">
                             @if (row.assignment) {
                               <i class="dot" [class]="dotClass(row.assignment)"></i>
-                              <span class="small faint">{{ row.assignment.actual_state }}</span>
+                              <span class="small faint">{{ actualStateLabel(row.assignment) }}</span>
                             } @else {
                               <span class="badge neutral">not planned</span>
                             }
@@ -233,7 +234,7 @@ interface TableRow {
                       <div class="row small" style="margin-bottom: 0.6rem;">
                         <span class="badge ok">{{ result.added?.length ?? 0 }} to add</span>
                         <span class="badge danger">{{ result.removed?.length ?? 0 }} to remove</span>
-                        <span class="muted">{{ result.key_count }} key(s) afterwards</span>
+                        <span class="muted">{{ plural(result.key_count ?? 0, 'key') }} afterwards</span>
                       </div>
 
                       @if (result.diff) {
@@ -246,12 +247,12 @@ interface TableRow {
 
                       @if (result.verified_keys?.length) {
                         <p class="verified small" style="margin-top: 0.6rem; margin-bottom: 0;">
-                          ✓ {{ result.verified_keys!.length }} key(s) were tested by logging in with them.
+                          ✓ {{ plural(result.verified_keys!.length, 'key') }} {{ result.verified_keys!.length === 1 ? 'was' : 'were' }} tested by logging in.
                         </p>
                       }
                       @if (result.failed_keys?.length) {
                         <div class="notice error" style="margin-top: 0.6rem; margin-bottom: 0;">
-                          {{ result.failed_keys!.length }} key(s) were written but could not log in.
+                          {{ plural(result.failed_keys!.length, 'key') }} {{ result.failed_keys!.length === 1 ? 'was' : 'were' }} written but could not log in.
                           The old keys were left in place.
                         </div>
                       }
@@ -286,7 +287,7 @@ interface TableRow {
                         [disabled]="applyBusy()"
                         (click)="apply()">
                   @if (applyBusy()) { <span class="spinner"></span> }
-                  Deploy on {{ previewRows().length }} {{ previewRows().length === 1 ? 'login' : 'logins' }}
+                  Deploy on {{ plural(previewRows().length, 'login') }}
                 </button>
               } @else {
                 <p class="small faint">
@@ -321,7 +322,7 @@ interface TableRow {
 
                           @if (result.result?.failed_keys?.length) {
                             <div class="notice error" style="margin: 0;">
-                              {{ result.result!.failed_keys!.length }} key(s) failed verification.
+                              {{ plural(result.result!.failed_keys!.length, 'key') }} failed verification.
                             </div>
                           }
 
@@ -426,7 +427,7 @@ interface TableRow {
           @if (assignments().length === 0) {
             <div class="empty">
               Nothing is planned yet. Press <strong>Add a key</strong> above, or
-              use the <strong>Add</strong> button next to any key on the Keys page.
+              use the <strong>Deploy</strong> button next to any key on the Keys page.
             </div>
           } @else {
             <div class="table-wrap">
@@ -442,11 +443,11 @@ interface TableRow {
                       <td><strong>{{ a.key_name }}</strong></td>
                       <td>{{ a.target_name }}</td>
                       <td class="mono small">{{ a.username }}</td>
-                      <td><span class="badge neutral">{{ a.desired_state }}</span></td>
+                      <td><span class="badge neutral">{{ desiredStateLabel(a.desired_state) }}</span></td>
                       <td>
                         <span class="badge" [class.ok]="a.actual_state === 'present'"
                               [class.danger]="a.actual_state === 'error'"
-                              [class.neutral]="a.actual_state === 'unknown'">{{ a.actual_state }}</span>
+                              [class.neutral]="a.actual_state !== 'present' && a.actual_state !== 'error'">{{ actualStateLabel(a) }}</span>
                         @if (a.last_error) {
                           <div class="small danger-text truncate" style="max-width: 240px;"
                                [title]="a.last_error">{{ a.last_error }}</div>
@@ -574,7 +575,7 @@ interface TableRow {
                           [disabled]="checkedClientCount() === 0 || deployClientsBusy() || !selectedKey()?.has_private_key"
                           (click)="deployClients()">
                     @if (deployClientsBusy()) { <span class="spinner"></span> }
-                    Deploy private key to {{ checkedClientCount() }} client{{ checkedClientCount() !== 1 ? 's' : '' }}
+                    Deploy private key to {{ plural(checkedClientCount(), 'client') }}
                   </button>
                 } @else {
                   <p class="small faint" style="margin-top: 1rem;">
@@ -628,6 +629,9 @@ export class DeployPage implements OnInit {
   protected readonly auth = inject(Auth);
   private readonly confirm = inject(Confirm);
   private readonly route = inject(ActivatedRoute);
+  protected readonly plural = plural;
+  protected readonly desiredStateLabel = desiredStateLabel;
+  protected readonly actualStateLabel = actualStateLabel;
 
   // Data
   protected readonly targets = signal<Target[]>([]);
@@ -1027,7 +1031,7 @@ export class DeployPage implements OnInit {
           this.loadAssignments();
           const failures = Object.values(results).filter(r => !!r.error).length;
           if (failures > 0) {
-            this.error.set(`${failures} login(s) failed during deployment. See details below.`);
+            this.error.set(`${plural(failures, 'login')} failed during deployment. See details below.`);
           } else {
             this.notice.set('Deployments complete.');
             setTimeout(() => this.notice.set(null), 3000);
@@ -1253,9 +1257,19 @@ export class DeployPage implements OnInit {
         this.deployClientsBusy.set(false);
         this.clientDeployResults.set(results);
         this.loadConsumers();
-        const successCount = Object.values(results).filter(r => !r.error).length;
-        this.notice.set('Deployed to ' + successCount + ' client(s).');
-        setTimeout(() => this.notice.set(null), 3000);
+        const resultsList = Object.values(results);
+        const failCount = resultsList.filter(r => !!r.error).length;
+        const successCount = resultsList.filter(r => !r.error).length;
+        if (failCount > 0) {
+          this.error.set(
+            successCount > 0
+              ? `Deployed to ${plural(successCount, 'client')}; ${plural(failCount, 'client')} failed. See details below.`
+              : `${plural(failCount, 'client')} failed during deployment. See details below.`
+          );
+        } else {
+          this.notice.set(`Deployed to ${plural(successCount, 'client')}.`);
+          setTimeout(() => this.notice.set(null), 3000);
+        }
         return;
       }
 

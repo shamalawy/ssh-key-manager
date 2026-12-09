@@ -90,7 +90,7 @@ export const routes: Routes = [
           {
             path: 'users',
             loadComponent: () => import('./pages/settings/users').then((m) => m.UsersPage),
-            title: 'Users and tokens · SKM',
+            title: 'Users & tokens · SKM',
           },
           {
             path: 'backups',

@@ -4,6 +4,7 @@ import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { plural } from '../../shared/format';
 import { StepUp } from '../../shared/stepup';
 import type { SystemStatus, VaultStatus } from '../../core/models';
 
@@ -138,7 +139,7 @@ export class VaultSettings implements OnInit {
     this.api.rotateKek().subscribe({
       next: (r) => {
         this.busy.set(false);
-        this.notice.set(`Rewrapped ${r.keys_rewrapped} key(s) under version ${r.kek_version}.`);
+        this.notice.set(`Rewrapped ${plural(r.keys_rewrapped, 'key')} under version ${r.kek_version}.`);
         this.loadVault();
       },
       error: (err: Error) => {

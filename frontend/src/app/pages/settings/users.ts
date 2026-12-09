@@ -6,6 +6,7 @@ import { Api } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
+import { plural } from '../../shared/format';
 import { Modal } from '../../shared/modal';
 import { Alerts } from '../../shared/alerts';
 import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/models';
@@ -148,7 +149,7 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
         <div class="card" style="margin-bottom: 0.9rem;">
           <div class="card-header">
             <h2>{{ r.name }}</h2>
-            <span class="small faint">{{ r.permissions.length }} permission(s)</span>
+            <span class="small faint">{{ plural(r.permissions.length, 'permission') }}</span>
           </div>
           <div class="card-body">
             <p class="small">{{ r.description }}</p>
@@ -199,7 +200,7 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
                     <td class="mono-sm">{{ t.prefix }}…</td>
                     <td class="small">{{ t.username || '—' }}</td>
                     <td class="small">
-                      @if (t.permissions.length) { limited to {{ t.permissions.length }} permission(s) }
+                      @if (t.permissions.length) { limited to {{ plural(t.permissions.length, 'permission') }} }
                       @else { <span class="faint">all of the account's permissions</span> }
                     </td>
                     <td>
@@ -373,6 +374,7 @@ import type { ApiToken, NewToken, PermissionInfo, Role, User } from '../../core/
 export class UsersPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  protected readonly plural = plural;
   private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
 

@@ -1,5 +1,7 @@
 package api
 
+import "net/http"
+
 // Code in this file is data: the complete route table, with the description
 // of each endpoint attached to the endpoint itself. routes.go defines the
 // shape, openapi.go turns it into a document, and server.go registers it.
@@ -101,6 +103,7 @@ func (s *Server) routes() []Route {
 		{
 			Method: "DELETE", Path: "/api/v1/auth/totp", Handler: s.handleDisableTOTP,
 			Tag: "Authentication", Summary: "Remove your own second factor.",
+			SuccessStatus: http.StatusOK,
 			Body: []Field{
 				{Name: "totp_code", Type: "string", Description: "Current six-digit code.", Required: true},
 			},
@@ -264,7 +267,8 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/keys/import", Handler: s.handleImportKey,
 			Tag: "Keys", Summary: "Import an existing private key.",
-			Permission: "key.import",
+			Permission:    "key.import",
+			SuccessStatus: http.StatusCreated,
 			Body: []Field{
 				{Name: "name", Type: "string", Description: "Unique within the install.", Required: true},
 				{Name: "private_key", Type: "string", Description: "PEM or OpenSSH private key.", Required: true},
@@ -381,8 +385,9 @@ func (s *Server) routes() []Route {
 		{
 			Method: "DELETE", Path: "/api/v1/targets/{id}", Handler: s.handleDeleteTarget,
 			Tag: "Targets", Summary: "Delete a target.",
-			Detail:     "Removes SKM's record. Keys already installed on the host are not touched, which is worth knowing before treating this as a way to withdraw access.",
-			Permission: "target.delete",
+			Detail:        "Removes SKM's record. Keys already installed on the host are not touched, which is worth knowing before treating this as a way to withdraw access.",
+			Permission:    "target.delete",
+			SuccessStatus: http.StatusOK,
 		},
 		{
 			Method: "POST", Path: "/api/v1/targets/{id}/probe", Handler: s.handleProbeTarget,
@@ -398,7 +403,8 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/targets/{id}/principals", Handler: s.handleCreatePrincipal,
 			Tag: "Targets", Summary: "Manage another login on a target.",
-			Permission: "target.write",
+			Permission:    "target.write",
+			SuccessStatus: http.StatusCreated,
 			Body: []Field{
 				{Name: "username", Type: "string", Description: "The account keys are installed for.", Required: true},
 				{Name: "authorized_keys_path", Type: "string", Description: "Override the connector's default path."},
@@ -419,8 +425,9 @@ func (s *Server) routes() []Route {
 		{
 			Method: "DELETE", Path: "/api/v1/targets/{id}/principals/{principalId}", Handler: s.handleDeletePrincipal,
 			Tag: "Targets", Summary: "Stop managing a login.",
-			Detail:     "Stops tracking. Keys already on the host stay there — the response says so, because the difference between 'stopped tracking' and 'access withdrawn' is the kind of thing that gets assumed wrongly.",
-			Permission: "target.write",
+			Detail:        "Stops tracking. Keys already on the host stay there — the response says so, because the difference between 'stopped tracking' and 'access withdrawn' is the kind of thing that gets assumed wrongly.",
+			Permission:    "target.write",
+			SuccessStatus: http.StatusOK,
 		},
 		{
 			Method: "GET", Path: "/api/v1/targets/{id}/snapshots", Handler: s.handleListSnapshots,
@@ -441,13 +448,14 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/credentials", Handler: s.handleCreateCredential,
 			Tag: "Targets", Summary: "Store a credential.",
+			Detail:     "Supply either secret or key_id (for ssh_key credentials backed by a managed key).",
 			Permission: "credential.write",
 			Body: []Field{
 				{Name: "name", Type: "string", Description: "How it is referred to.", Required: true},
 				{Name: "kind", Type: "string", Description: "ssh_password, ssh_key, or api_token.", Required: true},
-				{Name: "secret", Type: "string", Description: "Sealed immediately; never returned.", Required: true},
+				{Name: "secret", Type: "string", Description: "Sealed immediately; never returned. Required unless key_id is supplied."},
 				{Name: "username", Type: "string", Description: "Login name to authenticate as."},
-				{Name: "key_id", Type: "string", Description: "Use a managed key as the credential instead of a pasted secret."},
+				{Name: "key_id", Type: "string", Description: "Use a managed key as the credential instead of a pasted secret (ssh_key only)."},
 			},
 		},
 		{
@@ -475,7 +483,9 @@ func (s *Server) routes() []Route {
 			Query: []Param{
 				{Name: "key_id", Type: "string", Description: "Filter to one key."},
 				{Name: "target_id", Type: "string", Description: "Filter to one target."},
-				{Name: "state", Type: "string", Description: "Filter by deployment state.", Repeatable: true},
+				{Name: "drifted", Type: "boolean", Description: "Only return assignments whose actual state differs from desired state."},
+				{Name: "limit", Type: "integer", Description: "Page size."},
+				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
 		},
 		{
@@ -487,13 +497,14 @@ func (s *Server) routes() []Route {
 				{Name: "key_id", Type: "string", Description: "Key to install.", Required: true},
 				{Name: "target_id", Type: "string", Description: "Target to install it on.", Required: true},
 				{Name: "principal_id", Type: "string", Description: "Login to install it for.", Required: true},
-				{Name: "options", Type: "object", Description: "authorized_keys options such as from, command, no-pty."},
+				{Name: "options", Type: "string[]", Description: "authorized_keys options such as from=\"10.0.0.0/8\", no-pty, or command=\"...\"."},
 			},
 		},
 		{
 			Method: "DELETE", Path: "/api/v1/assignments/{id}", Handler: s.handleDeleteAssignment,
 			Tag: "Deployment", Summary: "Remove an assignment.",
-			Permission: "key.write",
+			Permission:    "key.write",
+			SuccessStatus: http.StatusOK,
 		},
 		{
 			Method: "POST", Path: "/api/v1/deploy", Handler: s.handleDeploy,
@@ -503,7 +514,8 @@ func (s *Server) routes() []Route {
 				"engine refuses to remove the last working key from a target. " +
 				"Converging a whole host means one call per managed login: the unit is a " +
 				"principal because that is the unit a snapshot and a rollback cover.",
-			Permission: "deploy.execute",
+			Permission:    "deploy.execute",
+			SuccessStatus: http.StatusOK,
 			Body: []Field{
 				{Name: "target_id", Type: "string", Description: "Target to converge.", Required: true},
 				{Name: "principal_id", Type: "string", Description: "Which managed login on it.", Required: true},
@@ -519,6 +531,7 @@ func (s *Server) routes() []Route {
 			Tag: "Deployment", Summary: "Restore a login's keys from a snapshot.",
 			Detail:     "Writes back the exact bytes captured before the change and verifies the checksum.",
 			Permission: "changeset.rollback",
+			StepUp:     true,
 		},
 		{
 			Method: "GET", Path: "/api/v1/rotations", Handler: s.handleListRotations,
@@ -554,8 +567,9 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/rotations/{id}/start", Handler: s.handleStartRotation,
 			Tag: "Rotation", Summary: "Begin a planned rotation.",
-			Detail:     "From here the engine drives itself through the job queue: stage, verify with a fresh connection using the new key, promote, soak, retire. Every transition is a database write, so a restart mid-rotation resumes rather than restarts.",
-			Permission: "rotation.execute",
+			Detail:        "From here the engine drives itself through the job queue: stage, verify with a fresh connection using the new key, promote, soak, retire. Every transition is a database write, so a restart mid-rotation resumes rather than restarts.",
+			Permission:    "rotation.execute",
+			SuccessStatus: http.StatusAccepted,
 		},
 		{
 			Method: "POST", Path: "/api/v1/rotations/{id}/approve", Handler: s.handleApproveRotation,
@@ -625,9 +639,9 @@ func (s *Server) routes() []Route {
 			Detail:     "Answers 'when will this actually fire' before the policy is saved, which is the question a cron field always raises.",
 			Permission: "rotation.read",
 			Query: []Param{
-				{Name: "cron", Type: "string", Description: "The expression to evaluate."},
-				{Name: "count", Type: "integer", Description: "How many occurrences to return."},
+				{Name: "expr", Type: "string", Description: "Five-field cron expression to evaluate.", Required: true},
 			},
+			Return: "{expr, next_runs}",
 		},
 		{
 			Method: "GET", Path: "/api/v1/jobs", Handler: s.handleListJobs,
@@ -636,6 +650,7 @@ func (s *Server) routes() []Route {
 			Query: []Param{
 				{Name: "state", Type: "string", Description: "Filter by state.", Repeatable: true},
 				{Name: "type", Type: "string", Description: "Filter by job type.", Repeatable: true},
+				{Name: "rotation_id", Type: "string", Description: "Filter to jobs belonging to one rotation."},
 				{Name: "limit", Type: "integer", Description: "Page size."},
 				{Name: "offset", Type: "integer", Description: "Page offset."},
 			},
@@ -668,8 +683,9 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/reconcile", Handler: s.handleReconcile,
 			Tag: "Inventory", Summary: "Read actual state back and diff it.",
-			Detail:     "Two payoffs: it heals drift where the target allows it, and it surfaces keys SKM did not deploy. For an estate that has never had key management, the second is usually the first genuinely useful thing to look at.",
-			Permission: "reconcile.run",
+			Detail:        "Two payoffs: it heals drift where the target allows it, and it surfaces keys SKM did not deploy. For an estate that has never had key management, the second is usually the first genuinely useful thing to look at.",
+			Permission:    "reconcile.run",
+			SuccessStatus: http.StatusOK,
 			Body: []Field{
 				{Name: "target_id", Type: "string", Description: "Scan one target. Omit to sweep the whole fleet."},
 				{Name: "async", Type: "boolean", Description: "Queue the work as a job rather than waiting. A fleet sweep is slow enough to time out a request, so this is the sensible choice there."},
@@ -689,8 +705,9 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/discovered-keys/{id}/adopt", Handler: s.handleAdoptKey,
 			Tag: "Inventory", Summary: "Track a discovered key.",
-			Detail:     "SKM does not hold the private half, so an adopted key can be tracked and removed but never rotated. The response says so rather than letting that be discovered later.",
-			Permission: "key.adopt",
+			Detail:        "SKM does not hold the private half, so an adopted key can be tracked and removed but never rotated. The response says so rather than letting that be discovered later.",
+			Permission:    "key.adopt",
+			SuccessStatus: http.StatusCreated,
 			Body: []Field{
 				{Name: "name", Type: "string", Description: "Name for the adopted key."},
 			},
@@ -742,9 +759,10 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/restore", Handler: s.handleRestoreBackup,
 			Tag: "Backups", Summary: "Restore an archive into this instance.",
-			Detail:     "Keys already present are skipped, never overwritten: a restore that replaced a live key with an older copy would be a way to reintroduce a revoked one.",
-			Permission: "backup.restore",
-			StepUp:     true,
+			Detail:        "Keys already present are skipped, never overwritten: a restore that replaced a live key with an older copy would be a way to reintroduce a revoked one.",
+			Permission:    "backup.restore",
+			StepUp:        true,
+			SuccessStatus: http.StatusOK,
 			Body: []Field{
 				{Name: "passphrase", Type: "string", Description: "The archive's passphrase.", Required: true},
 				{Name: "backup_id", Type: "string", Description: "An archive this instance knows about."},
@@ -756,6 +774,9 @@ func (s *Server) routes() []Route {
 			Tag: "Consumers", Summary: "List private-key sinks.",
 			Detail:     "Consumers receive the private half, unlike targets which receive the public. Conflating the two is what breaks rotation: a consumer must be updated before the old key is retired.",
 			Permission: "key.read",
+			Query: []Param{
+				{Name: "key_id", Type: "string", Description: "Filter to sinks bound to one key."},
+			},
 		},
 		{
 			Method: "POST", Path: "/api/v1/consumers", Handler: s.handleCreateConsumer,
@@ -763,7 +784,7 @@ func (s *Server) routes() []Route {
 			Permission: "key.reveal",
 			Body: []Field{
 				{Name: "name", Type: "string", Description: "How the sink is recognised.", Required: true},
-				{Name: "kind", Type: "string", Description: "file_drop, webhook, vault_kv, kubernetes_secret, or env_export.", Required: true},
+				{Name: "kind", Type: "string", Description: "ssh_file, file_drop, webhook, vault_kv, kubernetes_secret, or env_export.", Required: true},
 				{Name: "key_id", Type: "string", Description: "Key whose private half is delivered.", Required: true},
 				{Name: "config", Type: "object", Description: "Sink-specific settings."},
 				{Name: "enabled", Type: "boolean", Description: "Whether rotations deliver to it."},
@@ -790,7 +811,7 @@ func (s *Server) routes() []Route {
 			Detail:     "Delivers the key first and records the new binding only when delivery succeeds, so a sink is never listed as holding a key it was not given. This is how the interface deploys a private key to several clients at once.",
 			Permission: "key.reveal",
 			Body: []Field{
-				{Name: "key_id", Type: "uuid", Description: "The key to deliver and bind.", Required: true},
+				{Name: "key_id", Type: "string", Description: "The key to deliver and bind.", Required: true},
 			},
 			Return: "{delivered, key_id}",
 		},
@@ -848,7 +869,8 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/webhooks/deliveries/{id}/replay", Handler: s.handleReplayDelivery,
 			Tag: "Events", Summary: "Queue a delivery to be sent again.",
-			Permission: "webhook.write",
+			Permission:    "webhook.write",
+			SuccessStatus: http.StatusAccepted,
 		},
 		{
 			Method: "GET", Path: "/api/v1/events/types", Handler: s.handleListEventTypes,
@@ -885,8 +907,8 @@ func (s *Server) routes() []Route {
 			Query: []Param{
 				{Name: "action", Type: "string", Description: "Filter by action.", Repeatable: true},
 				{Name: "actor", Type: "string", Description: "Filter by actor name."},
-				{Name: "resource_type", Type: "string", Description: "Filter by resource type.", Repeatable: true},
-				{Name: "outcome", Type: "string", Description: "success or failure.", Repeatable: true},
+				{Name: "resource_type", Type: "string", Description: "Filter by resource type."},
+				{Name: "outcome", Type: "string", Description: "success, failure, or denied."},
 				{Name: "since", Type: "string", Description: "RFC 3339 or YYYY-MM-DD lower bound."},
 				{Name: "until", Type: "string", Description: "RFC 3339 or YYYY-MM-DD upper bound."},
 				{Name: "limit", Type: "integer", Description: "Page size."},
@@ -902,8 +924,8 @@ func (s *Server) routes() []Route {
 				{Name: "format", Type: "string", Description: "json (default) or csv."},
 				{Name: "action", Type: "string", Description: "Filter by action.", Repeatable: true},
 				{Name: "actor", Type: "string", Description: "Filter by actor name."},
-				{Name: "resource_type", Type: "string", Description: "Filter by resource type.", Repeatable: true},
-				{Name: "outcome", Type: "string", Description: "success, failure, or denied.", Repeatable: true},
+				{Name: "resource_type", Type: "string", Description: "Filter by resource type."},
+				{Name: "outcome", Type: "string", Description: "success, failure, or denied."},
 				{Name: "since", Type: "string", Description: "RFC 3339 or YYYY-MM-DD lower bound."},
 				{Name: "until", Type: "string", Description: "RFC 3339 or YYYY-MM-DD upper bound."},
 				{Name: "limit", Type: "integer", Description: "Maximum rows to export (up to 1000)."},

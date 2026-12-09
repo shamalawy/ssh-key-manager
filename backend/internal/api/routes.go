@@ -30,6 +30,9 @@ type Route struct {
 	StepUp bool
 	// Public marks a route reachable without any credential.
 	Public bool
+	// SuccessStatus optionally overrides the default primary 2xx status code in
+	// OpenAPI and API documentation (0 uses the method/path default).
+	SuccessStatus int
 
 	Query  []Param
 	Body   []Field
@@ -42,6 +45,7 @@ type Param struct {
 	Type        string
 	Description string
 	Repeatable  bool
+	Required    bool
 }
 
 // Field documents one property of a request body.

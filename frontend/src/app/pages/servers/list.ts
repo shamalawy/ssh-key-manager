@@ -11,6 +11,7 @@ import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
+import { plural } from '../../shared/format';
 import { Modal } from '../../shared/modal';
 import { Pager } from '../../shared/pager';
 import { StepUp } from '../../shared/stepup';
@@ -71,7 +72,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
         <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
       }
       <span class="spacer"></span>
-      <span class="muted small">{{ total() }} server(s)</span>
+      <span class="muted small">{{ plural(total(), 'server') }}</span>
     </div>
 
     <div class="card">
@@ -144,7 +145,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
         you keep one list instead of two. Point the tool at the address below and
         it picks up every server here, with its tags as groups. Add
         <code>?tag=prod</code> to narrow it down. You will need an API token —
-        make one under Users and access.
+        make one under Settings → Users &amp; tokens.
       </p>
       <div style="padding: 0 1rem 1rem;">
         <div class="row" style="margin-bottom: 0.5rem;">
@@ -241,14 +242,14 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
               <label class="choice" [class.chosen]="draft.newConnAuthType === 'password'">
                 <input type="radio" name="authType" value="password" [(ngModel)]="draft.newConnAuthType" />
                 <span>
-                  <strong>Password</strong>
+                  <strong>SSH password</strong>
                   <div class="blurb">A username and password.</div>
                 </span>
               </label>
               <label class="choice" [class.chosen]="draft.newConnAuthType === 'key'">
                 <input type="radio" name="authType" value="key" [(ngModel)]="draft.newConnAuthType" />
                 <span>
-                  <strong>Private key</strong>
+                  <strong>SSH private key</strong>
                   <div class="blurb">A username and a private key file.</div>
                 </span>
               </label>
@@ -467,7 +468,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
 
           <span class="label small faint">Pinned host key</span>
           <div class="pin" style="margin-bottom: 1.2rem;">
-            {{ t.host_key_pin || 'not yet pinned — run a probe' }}
+            {{ t.host_key_pin || 'not yet pinned — run a check' }}
           </div>
 
           <h3>Logins</h3>
@@ -586,7 +587,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
                             @if (busyId() === d.id) { <span class="spinner"></span> } Adopt
                           </button>
                         }
-                        @if (auth.can('target.write')) {
+                        @if (auth.can('key.adopt')) {
                           <button class="ghost sm" type="button" (click)="ignoreDiscoveredKey(d)" [disabled]="busyId() !== null">
                             @if (busyId() === d.id) { <span class="spinner"></span> } Ignore
                           </button>
@@ -620,6 +621,7 @@ import type { ConnectorInfo, ConnectorSetting, Credential, DiscoveredKey, Princi
 export class ServerListPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  protected readonly plural = plural;
   private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
   private readonly route = inject(ActivatedRoute);
@@ -1163,7 +1165,7 @@ export class ServerListPage implements OnInit {
       next: (r) => {
         this.busyId.set(null);
         this.pendingRollback = null;
-        this.notice.set(`Rolled ${r.target_name}/${r.username} back to ${r.key_count} key(s).`);
+        this.notice.set(`Rolled ${r.target_name}/${r.username} back to ${plural(r.key_count, 'key')}.`);
         this.selected.set(null);
         this.reload();
       },

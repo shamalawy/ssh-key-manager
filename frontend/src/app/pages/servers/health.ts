@@ -33,7 +33,7 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
         <h2>Servers</h2>
         @if (auth.can('reconcile.run')) {
           <button type="button" (click)="scan()" [disabled]="busy()">
-            @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Scanning…' : 'Check the fleet' }}
+            @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Checking…' : 'Check the fleet' }}
           </button>
         }
       </div>
@@ -83,7 +83,7 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
               {{ syncStateLabel(scan.drift_state) }}
             </span>
             <span class="small faint">{{ scan.checked_at | date:'MMM d, HH:mm:ss' }}</span>
-            <button class="ghost sm" type="button" (click)="lastScan.set(null)">Dismiss</button>
+            <button class="ghost sm" type="button" (click)="lastScan.set(null)">Close</button>
           </div>
         </div>
         @if (scan.principals.length === 0) {
@@ -372,7 +372,7 @@ export class FleetHealthPage implements OnInit, OnDestroy {
     this.api.ignoreDiscovered(d.id).subscribe({
       next: () => {
         this.busyId.set(null);
-        this.notice.set('Marked as known.');
+        this.notice.set('Key ignored.');
         this.refresh();
       },
       error: (err: Error) => {

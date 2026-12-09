@@ -64,6 +64,12 @@ func methodOrder(m string) int {
 	}
 }
 
+type docResponse struct {
+	Code        string
+	Description string
+	Schema      string
+}
+
 var docsFuncs = template.FuncMap{
 	"anchor": func(route Route) string {
 		return strings.ToLower(route.Method) + strings.NewReplacer(
@@ -73,6 +79,29 @@ var docsFuncs = template.FuncMap{
 		return "tag-" + strings.ToLower(strings.ReplaceAll(tag, " ", "-"))
 	},
 	"pathParams": pathParams,
+	"responses": func(route Route) []docResponse {
+		raw := responsesFor(route)
+		codes := make([]string, 0, len(raw))
+		for code := range raw {
+			codes = append(codes, code)
+		}
+		sort.Strings(codes)
+		out := make([]docResponse, 0, len(codes))
+		for _, code := range codes {
+			entry, _ := raw[code].(map[string]any)
+			desc, _ := entry["description"].(string)
+			var schemaDesc string
+			if content, ok := entry["content"].(map[string]any); ok {
+				if appJSON, ok := content["application/json"].(map[string]any); ok {
+					if schema, ok := appJSON["schema"].(map[string]any); ok {
+						schemaDesc, _ = schema["description"].(string)
+					}
+				}
+			}
+			out = append(out, docResponse{Code: code, Description: desc, Schema: schemaDesc})
+		}
+		return out
+	},
 	"curl": func(route Route) string {
 		var b strings.Builder
 		b.WriteString("curl -sS")
@@ -216,7 +245,7 @@ var docsTemplate = template.Must(template.New("docs").Funcs(docsFuncs).Parse(`<!
     <div class="label">Query</div>
     <table><thead><tr><th>Name</th><th>Type</th><th>Description</th></tr></thead><tbody>
       {{range $r.Query}}<tr>
-        <td class="n">{{.Name}}</td>
+        <td class="n">{{.Name}}{{if .Required}} <span class="req">required</span>{{end}}</td>
         <td class="t">{{.Type}}{{if .Repeatable}} (repeatable){{end}}</td>
         <td>{{.Description}}</td></tr>{{end}}
     </tbody></table>
@@ -233,6 +262,12 @@ var docsTemplate = template.Must(template.New("docs").Funcs(docsFuncs).Parse(`<!
     {{end}}
 
     {{if $r.Return}}<div class="label">Returns</div><pre>{{$r.Return}}</pre>{{end}}
+    <div class="label">Responses</div>
+    <table><thead><tr><th>Status</th><th>Description</th></tr></thead><tbody>
+      {{range responses $r}}<tr>
+        <td class="n">{{.Code}}</td>
+        <td>{{.Description}}{{if .Schema}} <code>{{.Schema}}</code>{{end}}</td></tr>{{end}}
+    </tbody></table>
     <div class="label">Example</div>
     <pre>{{curl $r}}</pre>
   </div>

@@ -10,6 +10,7 @@ import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
+import { actualStateLabel, plural } from '../../shared/format';
 import { Modal } from '../../shared/modal';
 import { Alerts } from '../../shared/alerts';
 import { Pager } from '../../shared/pager';
@@ -73,7 +74,7 @@ import type { Assignment, ManagedKey } from '../../core/models';
         <button class="ghost sm" type="button" (click)="clearFilters()">Clear</button>
       }
       <span class="spacer"></span>
-      <span class="muted small">{{ total() }} key(s)</span>
+      <span class="muted small">{{ plural(total(), 'key') }}</span>
     </div>
 
     <div class="card">
@@ -443,6 +444,7 @@ export class KeysPage implements OnInit {
   protected readonly auth = inject(Auth);
   private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
+  protected readonly plural = plural;
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
   private readonly cdr = inject(ChangeDetectorRef);
@@ -694,12 +696,7 @@ export class KeysPage implements OnInit {
 
   /** actualLabel says what the server really has, in words rather than jargon. */
   protected actualLabel(a: Assignment): string {
-    switch (a.actual_state) {
-      case 'present': return a.auth_verified_at ? 'yes, verified' : 'yes';
-      case 'absent': return 'not yet';
-      case 'error': return 'failed';
-      default: return 'not checked';
-    }
+    return actualStateLabel(a);
   }
 
   protected openReveal(k: ManagedKey): void {

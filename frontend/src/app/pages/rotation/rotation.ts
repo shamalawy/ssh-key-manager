@@ -10,6 +10,7 @@ import { Auth } from '../../core/auth';
 import { Live } from '../../core/live';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { plural } from '../../shared/format';
 import { Modal } from '../../shared/modal';
 import { Pager } from '../../shared/pager';
 import type { Consumer, ManagedKey, Rotation, RotationPolicy, RotationState, RotationTarget } from '../../core/models';
@@ -127,7 +128,7 @@ function phaseOf(state: RotationState): Phase {
 
           @if (selectedKeyId()) {
             <p class="small">
-              Deployed on {{ assignmentCount() }} login(s) across {{ machineCount() }} server(s)
+              Deployed on {{ plural(assignmentCount(), 'login') }} across {{ plural(machineCount(), 'server') }}
               @if (assignmentCount() === 0) {
                 <span class="notice warn" style="display: inline-block; margin-left: 0.5rem; padding: 0.25rem 0.5rem;">
                   This key is not deployed anywhere; a rotation would only generate a new key.
@@ -478,6 +479,7 @@ function phaseOf(state: RotationState): Phase {
   `,
 })
 export class RotationPage implements OnInit, OnDestroy {
+  protected readonly plural = plural;
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
   protected readonly live = inject(Live);
@@ -727,8 +729,8 @@ export class RotationPage implements OnInit, OnDestroy {
         this.planWarnings.set(plan.warnings ?? []);
         this.notice.set(
           this.approvalRequired
-            ? `Planned across ${plan.targets.length} server(s); waiting for approval.`
-            : `Rotating across ${plan.targets.length} server(s).`);
+            ? `Planned across ${plural(plan.targets.length, 'server')}; waiting for approval.`
+            : `Rotating across ${plural(plan.targets.length, 'server')}.`);
         this.selected.set(plan.rotation);
         this.targets.set(plan.targets);
         this.selectedKeyId.set('');
