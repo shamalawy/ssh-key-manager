@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -168,6 +170,82 @@ func (s *ConsumerService) List(ctx context.Context, subject *authz.Subject, keyI
 		return nil, err
 	}
 	return s.consumers.List(ctx, subject.TenantID, keyID)
+}
+
+// Get returns a single configured sink.
+func (s *ConsumerService) Get(ctx context.Context, subject *authz.Subject, id uuid.UUID) (*store.Consumer, error) {
+	if err := subject.Require(authz.PermKeyRead); err != nil {
+		return nil, err
+	}
+	return s.consumers.Get(ctx, subject.TenantID, id)
+}
+
+// Update modifies a sink's name, configuration, or enabled flag.
+// Requires key.reveal because editing destination settings alters where private keys are sent.
+func (s *ConsumerService) Update(ctx context.Context, subject *authz.Subject, id uuid.UUID, name *string, config map[string]any, enabled *bool) (*store.Consumer, error) {
+	if err := subject.Require(authz.PermKeyReveal); err != nil {
+		return nil, err
+	}
+
+	c, err := s.consumers.Get(ctx, subject.TenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	key, err := s.keys.Get(ctx, subject.TenantID, c.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	if !subject.InScope(key.Tags) {
+		return nil, fmt.Errorf("%w: key %s", authz.ErrOutOfScope, key.Name)
+	}
+
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed == "" {
+			return nil, fmt.Errorf("service: a consumer name is required")
+		}
+		c.Name = trimmed
+	}
+	if config != nil {
+		c.Config = MergeConsumerConfig(c.Kind, c.Config, config)
+	}
+	if enabled != nil {
+		c.Enabled = *enabled
+	}
+
+	updated, err := s.consumers.Update(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+
+	s.record(ctx, subject, audit.Event{
+		Action:       audit.ActionConsumerUpdate,
+		ResourceType: "consumer",
+		ResourceID:   &updated.ID,
+		ResourceName: updated.Name,
+		Outcome:      audit.OutcomeSuccess,
+		Detail:       map[string]any{"kind": updated.Kind, "enabled": updated.Enabled},
+	})
+	return updated, nil
+}
+
+// MergeConsumerConfig clones incoming configuration and preserves an existing
+// non-empty token when editing non-secret fields omits or leaves it blank.
+func MergeConsumerConfig(kind string, existing, incoming map[string]any) map[string]any {
+	merged := maps.Clone(incoming)
+	if merged == nil {
+		merged = map[string]any{}
+	}
+	switch kind {
+	case store.ConsumerVaultKV, store.ConsumerK8sSecret, store.ConsumerWebhook:
+		tok, _ := merged["token"].(string)
+		if strings.TrimSpace(tok) == "" {
+			if prev, ok := existing["token"].(string); ok && strings.TrimSpace(prev) != "" {
+				merged["token"] = prev
+			}
+		}
+	}
+	return merged
 }
 
 // Delete removes a sink.

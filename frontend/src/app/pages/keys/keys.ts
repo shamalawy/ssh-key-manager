@@ -256,6 +256,10 @@ import type { Assignment, ManagedKey } from '../../core/models';
                  <div>{{ k.expires_at ? (k.expires_at | date:'medium') : 'never' }}</div></div>
           </div>
 
+          @if (k.description) {
+            <p class="small muted" style="margin: 0 0 0.9rem;">{{ k.description }}</p>
+          }
+
           <div class="row between" style="align-items: center; margin-bottom: 0.25rem;">
             <span class="label small faint" style="margin: 0;">Fingerprint</span>
             <button class="ghost sm" type="button" (click)="copy(k.fingerprint_sha256, 'Fingerprint copied.')">Copy</button>
@@ -313,14 +317,82 @@ import type { Assignment, ManagedKey } from '../../core/models';
             @if (canRotate(k)) {
               <a class="ghost" [routerLink]="'/rotation'" [queryParams]="{ key: k.id }" (click)="selected.set(null)">Rotate this key</a>
             }
+            @if (auth.can('key.write')) {
+              <button type="button" (click)="openEdit(k)">Edit</button>
+            }
             @if (auth.can('key.revoke') && k.status !== 'revoked' && k.status !== 'compromised') {
-              <button class="danger" type="button" [disabled]="busy()" (click)="revoke(k)">@if (busy()) { <span class="spinner"></span> } Revoke</button>
+              <button class="danger" type="button" [disabled]="busy()" (click)="openRevoke(k)">Revoke</button>
             }
             @if (auth.can('key.delete')) {
               <button class="danger" type="button" [disabled]="busy()" (click)="remove(k)">@if (busy()) { <span class="spinner"></span> } Delete</button>
             }
             <button type="button" (click)="selected.set(null)">Close</button>
           </div>
+      </skm-modal>
+    }
+
+    <!-- Edit key ------------------------------------------------------- -->
+    @if (editing(); as k) {
+      <skm-modal [title]="'Edit ' + k.name" (close)="editing.set(null)">
+        @if (formError(); as message) { <div class="notice error">{{ message }}</div> }
+
+        <label>
+          <span class="label">Name</span>
+          <input [(ngModel)]="editDraft.name" name="edit-name" />
+        </label>
+
+        <label>
+          <span class="label">Description</span>
+          <input [(ngModel)]="editDraft.description" name="edit-desc" placeholder="Optional note about where this key is used" />
+        </label>
+
+        <label>
+          <span class="label">Tags</span>
+          <input [(ngModel)]="editDraft.tags" name="edit-tags" placeholder="prod, web" />
+        </label>
+
+        <label>
+          <span class="label">Expires on</span>
+          <input type="date" [(ngModel)]="editDraft.expiresDate" name="edit-expires" />
+          <span class="hint">Clear the date for no expiry.</span>
+        </label>
+
+        <div class="row end" style="margin-top: 1rem;">
+          <button type="button" (click)="editing.set(null)">Cancel</button>
+          <button class="primary" type="button" [disabled]="busy() || !editDraft.name.trim()" (click)="saveEdit(k)">
+            @if (busy()) { <span class="spinner"></span> } Save changes
+          </button>
+        </div>
+      </skm-modal>
+    }
+
+    <!-- Revoke key ----------------------------------------------------- -->
+    @if (revoking(); as k) {
+      <skm-modal [title]="'Revoke ' + k.name + '?'" (close)="revoking.set(null)">
+        @if (formError(); as message) { <div class="notice error">{{ message }}</div> }
+
+        <div class="notice warn">
+          Revoking marks the key unusable so nothing new deploys it, and the next
+          reconcile or deploy removes it from servers.
+        </div>
+
+        <label>
+          <span class="label">Reason (recorded on the audit trail)</span>
+          <input [(ngModel)]="revokeReason" name="revoke-reason" placeholder="Replaced after offboarding" />
+        </label>
+
+        <label class="checkbox">
+          <input type="checkbox" [(ngModel)]="revokeCompromised" name="revoke-compromised" />
+          <span>Mark as compromised (key material may have been exposed or stolen)</span>
+        </label>
+
+        <div class="row end" style="margin-top: 1rem;">
+          <button type="button" (click)="revoking.set(null)">Cancel</button>
+          <button class="danger" type="button" [disabled]="busy() || !revokeReason.trim()" (click)="confirmRevoke(k)">
+            @if (busy()) { <span class="spinner"></span> }
+            {{ revokeCompromised ? 'Mark compromised' : 'Revoke key' }}
+          </button>
+        </div>
       </skm-modal>
     }
 
@@ -387,6 +459,8 @@ export class KeysPage implements OnInit {
   protected readonly creating = signal(false);
   protected readonly importing = signal(false);
   protected readonly selected = signal<ManagedKey | null>(null);
+  protected readonly editing = signal<ManagedKey | null>(null);
+  protected readonly revoking = signal<ManagedKey | null>(null);
   protected readonly revealing = signal<ManagedKey | null>(null);
   protected readonly revealed = signal<string | null>(null);
   protected readonly needsStepUp = signal(false);
@@ -398,10 +472,13 @@ export class KeysPage implements OnInit {
   protected readonly statusFilter = signal('');
   protected readonly specialFilter = signal<'' | 'expiring' | 'non_compliant'>('');
   protected revealReason = '';
+  protected revokeReason = '';
+  protected revokeCompromised = false;
   protected readonly statuses = ['pending', 'staged', 'active', 'retiring', 'retired', 'revoked', 'compromised'];
 
   protected draft = { name: '', algorithm: 'ed25519', comment: '', tags: '', validDays: null as number | null, breakGlass: false };
   protected importDraft = { name: '', privateKey: '', passphrase: '', tags: '' };
+  protected editDraft = { name: '', description: '', tags: '', expiresDate: '' };
 
   protected readonly hasFilters = computed(
     () => Boolean(this.search().trim() || this.statusFilter() || this.specialFilter()),
@@ -630,22 +707,71 @@ export class KeysPage implements OnInit {
     });
   }
 
-  protected async revoke(k: ManagedKey): Promise<void> {
-    const reason = await this.confirm.prompt({
-      title: `Revoke "${k.name}"?`,
-      label: 'Reason (recorded on the audit trail)',
-      action: 'Revoke',
-      danger: true,
+  protected openEdit(k: ManagedKey): void {
+    this.formError.set(null);
+    this.editDraft = {
+      name: k.name,
+      description: k.description ?? '',
+      tags: (k.tags ?? []).join(', '),
+      expiresDate: k.expires_at ? k.expires_at.slice(0, 10) : '',
+    };
+    this.editing.set(k);
+  }
+
+  protected saveEdit(k: ManagedKey): void {
+    const name = this.editDraft.name.trim();
+    if (!name) return;
+
+    this.busy.set(true);
+    this.formError.set(null);
+    const expiresAt = this.editDraft.expiresDate.trim()
+      ? `${this.editDraft.expiresDate.trim()}T23:59:59Z`
+      : null;
+
+    this.api.updateKey(k.id, {
+      name,
+      description: this.editDraft.description.trim(),
+      tags: splitTags(this.editDraft.tags),
+      expires_at: expiresAt,
+    }).subscribe({
+      next: (updated) => {
+        this.busy.set(false);
+        this.editing.set(null);
+        if (this.selected()?.id === updated.id) {
+          this.selected.set(updated);
+        }
+        this.notice.set(`Updated ${updated.name}.`);
+        this.reload();
+      },
+      error: (err: Error) => {
+        this.busy.set(false);
+        this.formError.set(err.message);
+      },
     });
+  }
+
+  protected openRevoke(k: ManagedKey): void {
+    this.formError.set(null);
+    this.revokeReason = '';
+    this.revokeCompromised = false;
+    this.revoking.set(k);
+  }
+
+  protected confirmRevoke(k: ManagedKey): void {
+    const reason = this.revokeReason.trim();
     if (!reason) return;
 
     this.busy.set(true);
     this.formError.set(null);
-    this.api.revokeKey(k.id, false, reason).subscribe({
+    const compromised = this.revokeCompromised;
+    this.api.revokeKey(k.id, compromised, reason).subscribe({
       next: () => {
         this.busy.set(false);
+        this.revoking.set(null);
         this.selected.set(null);
-        this.notice.set(`Revoked ${k.name}. It will be removed from servers on the next deploy.`);
+        this.notice.set(compromised
+          ? `Marked ${k.name} as compromised. Remove it from servers promptly via Deploy or Fleet Health.`
+          : `Revoked ${k.name}. It will be removed from servers on the next deploy.`);
         this.reload();
       },
       error: (err: Error) => {

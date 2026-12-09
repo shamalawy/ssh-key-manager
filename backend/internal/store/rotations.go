@@ -290,6 +290,9 @@ func (s *Rotations) UpdatePolicy(ctx context.Context, p *RotationPolicy) (*Rotat
 
 	updated, err := scanPolicy(row)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: a policy named %q already exists", ErrConflict, p.Name)
+		}
 		return nil, fmt.Errorf("store: updating rotation policy: %w", err)
 	}
 	return updated, nil

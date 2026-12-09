@@ -46,6 +46,7 @@ type Server struct {
 	Vault       *vault.Vault
 	Registry    *connectors.Registry
 	Events      *events.Publisher
+	Dispatcher  *events.Dispatcher
 	Scheduler   *jobs.Scheduler
 	Log         *slog.Logger
 

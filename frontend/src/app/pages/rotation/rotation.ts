@@ -9,6 +9,7 @@ import { Auth } from '../../core/auth';
 import { Live } from '../../core/live';
 import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
+import { Modal } from '../../shared/modal';
 import type { Consumer, ManagedKey, Rotation, RotationPolicy, RotationState, RotationTarget } from '../../core/models';
 
 /** States in which a rotation is still doing something. */
@@ -55,7 +56,7 @@ function phaseOf(state: RotationState): Phase {
 
 @Component({
   selector: 'skm-rotation',
-  imports: [Alerts, DatePipe, FormsModule],
+  imports: [Alerts, DatePipe, FormsModule, Modal],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .state { font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px;
@@ -350,8 +351,16 @@ function phaseOf(state: RotationState): Phase {
             </label>
             <label>Maximum key age (days) <input type="number" min="0" [(ngModel)]="policyMaxAgeDays" /></label>
             <label>Key tags (comma separated) <input [(ngModel)]="policyTags" placeholder="production" /></label>
+            <label>Target tags (comma separated) <input [(ngModel)]="policyTargetTags" placeholder="web, edge" /></label>
+            <label>
+              Successor algorithm
+              <select [(ngModel)]="policyAlgorithm" name="policy-alg">
+                @for (a of algorithms(); track a) { <option [value]="a">{{ a }}</option> }
+              </select>
+            </label>
             <label>Soak window (hours) <input type="number" min="0" [(ngModel)]="policySoak" /></label>
             <label>Canary (%) <input type="number" min="0" max="100" [(ngModel)]="policyCanary" /></label>
+            <label>Failure tolerance (%) <input type="number" min="0" max="100" [(ngModel)]="policyFailureThreshold" /></label>
             <label class="checkbox">
               <input type="checkbox" [(ngModel)]="policyApproval" /> Require approval
             </label>
@@ -383,17 +392,24 @@ function phaseOf(state: RotationState): Phase {
                     </td>
                     <td class="small"><code>{{ p.cron_expr || 'age only' }}</code></td>
                     <td class="small faint">
-                      {{ p.selector.key_tags?.join(', ') || 'any tag' }}
+                      keys: {{ p.selector.key_tags?.join(', ') || 'any' }}
+                      @if (p.selector.target_tags?.length) { · targets: {{ p.selector.target_tags!.join(', ') }} }
                       @if (p.max_age_seconds) { · older than {{ days(p.max_age_seconds) }}d }
                     </td>
                     <td class="small faint">
-                      soak {{ hours(p.soak_period_seconds) }}h · canary {{ p.canary_percent }}%
+                      {{ p.algorithm || 'ed25519' }} · soak {{ hours(p.soak_period_seconds) }}h · canary {{ p.canary_percent }}%
                       @if (p.failure_threshold) { · tolerate {{ p.failure_threshold }}% }
                       @if (p.approval_required) { · needs approval }
                     </td>
                     <td class="small faint">{{ p.next_run_at ? (p.next_run_at | date: 'short') : '—' }}</td>
-                    <td style="text-align: right;">
+                    <td style="text-align: right; white-space: nowrap;">
                       @if (auth.can('rotation.write')) {
+                        <button class="ghost sm" type="button" (click)="openEditPolicy(p)" [disabled]="policyBusyId() !== null">
+                          Edit
+                        </button>
+                        <button class="ghost sm" type="button" (click)="togglePolicy(p)" [disabled]="policyBusyId() !== null">
+                          {{ p.enabled ? 'Disable' : 'Enable' }}
+                        </button>
                         <button class="ghost sm" type="button" (click)="removePolicy(p)" [disabled]="policyBusyId() !== null">
                           @if (policyBusyId() === p.id) { <span class="spinner"></span> } Delete
                         </button>
@@ -409,6 +425,52 @@ function phaseOf(state: RotationState): Phase {
         }
       </div>
     </div>
+
+    @if (editingPolicy(); as p) {
+      <skm-modal [title]="'Edit schedule ' + p.name" [wide]="true" (close)="editingPolicy.set(null)">
+        @if (policyFormError(); as msg) { <div class="notice error">{{ msg }}</div> }
+
+        <div class="grid cols-2">
+          <label>Name <input [(ngModel)]="editPolicyDraft.name" name="ep-name" /></label>
+          <label>
+            Schedule (cron)
+            <input [(ngModel)]="editPolicyDraft.cron_expr" (blur)="previewEditCron()" name="ep-cron" placeholder="0 3 * * 0" />
+          </label>
+          <label>Maximum key age (days) <input type="number" min="0" [(ngModel)]="editPolicyDraft.max_age_days" name="ep-age" /></label>
+          <label>
+            Successor algorithm
+            <select [(ngModel)]="editPolicyDraft.algorithm" name="ep-alg">
+              @for (a of algorithms(); track a) { <option [value]="a">{{ a }}</option> }
+            </select>
+          </label>
+          <label>Key tags (comma separated) <input [(ngModel)]="editPolicyDraft.key_tags" name="ep-ktags" /></label>
+          <label>Target tags (comma separated) <input [(ngModel)]="editPolicyDraft.target_tags" name="ep-ttags" /></label>
+          <label>Soak window (hours) <input type="number" min="0" [(ngModel)]="editPolicyDraft.soak_hours" name="ep-soak" /></label>
+          <label>Canary (%) <input type="number" min="0" max="100" [(ngModel)]="editPolicyDraft.canary_percent" name="ep-canary" /></label>
+          <label>Failure tolerance (%) <input type="number" min="0" max="100" [(ngModel)]="editPolicyDraft.failure_threshold" name="ep-fail" /></label>
+        </div>
+
+        <div class="row" style="margin: 0.75rem 0;">
+          <label class="checkbox" style="margin: 0;">
+            <input type="checkbox" [(ngModel)]="editPolicyDraft.approval_required" name="ep-approval" /> Require approval
+          </label>
+          <label class="checkbox" style="margin: 0;">
+            <input type="checkbox" [(ngModel)]="editPolicyDraft.enabled" name="ep-enabled" /> Enabled
+          </label>
+        </div>
+
+        @if (editCronPreview().length) {
+          <p class="small muted">Next runs: {{ editCronPreview().join(' · ') }}</p>
+        }
+
+        <div class="row end" style="margin-top: 1rem;">
+          <button type="button" (click)="editingPolicy.set(null)">Cancel</button>
+          <button class="primary" type="button" [disabled]="busy() || !editPolicyDraft.name.trim()" (click)="saveEditPolicy(p)">
+            @if (busy()) { <span class="spinner"></span> } Save changes
+          </button>
+        </div>
+      </skm-modal>
+    }
     }
   `,
 })
@@ -434,6 +496,10 @@ export class RotationPage implements OnInit, OnDestroy {
   protected readonly busy = signal(false);
   protected readonly busyId = signal<string | null>(null);
   protected readonly policyBusyId = signal<string | null>(null);
+  protected readonly editingPolicy = signal<RotationPolicy | null>(null);
+  protected readonly policyFormError = signal('');
+  protected readonly editCronPreview = signal<string[]>([]);
+  protected readonly algorithms = signal<string[]>(['ed25519', 'ecdsa-p256', 'ecdsa-p384', 'ecdsa-p521', 'rsa-3072', 'rsa-4096']);
   protected readonly assignmentCount = signal(0);
   protected readonly machineCount = signal(0);
   protected readonly consumers = signal<Consumer[]>([]);
@@ -479,10 +545,19 @@ export class RotationPage implements OnInit, OnDestroy {
   protected policyCron = '0 3 * * 0';
   protected policyMaxAgeDays = 90;
   protected policyTags = '';
+  protected policyTargetTags = '';
+  protected policyAlgorithm = 'ed25519';
   protected policySoak = 24;
   protected policyCanary = 10;
+  protected policyFailureThreshold = 10;
   protected policyApproval = false;
   protected policyEnabled = true;
+
+  protected editPolicyDraft = {
+    name: '', cron_expr: '', max_age_days: 90, algorithm: 'ed25519',
+    key_tags: '', target_tags: '', soak_hours: 24, canary_percent: 10,
+    failure_threshold: 10, approval_required: false, enabled: true,
+  };
 
   /** Keys SKM can actually rotate: it must hold the private half, and
    *  break-glass keys are excluded by design. */
@@ -509,6 +584,14 @@ export class RotationPage implements OnInit, OnDestroy {
       });
 
     this.detach = this.live.attach();
+    if (this.auth.can('target.read')) {
+      this.api.connectors().subscribe({
+        next: (r) => {
+          if (r.algorithms.length) this.algorithms.set(r.algorithms);
+        },
+        error: () => { /* keep built-in algorithm fallback */ },
+      });
+    }
     this.refresh();
 
     // The stream tells us something changed; the poll is the safety net for a
@@ -699,10 +782,13 @@ export class RotationPage implements OnInit, OnDestroy {
       enabled: this.policyEnabled,
       cron_expr: this.policyCron,
       max_age_days: this.policyMaxAgeDays,
+      algorithm: this.policyAlgorithm,
       soak_hours: this.policySoak,
       canary_percent: this.policyCanary,
+      failure_threshold: this.policyFailureThreshold,
       approval_required: this.policyApproval,
       key_tags: this.policyTags.split(',').map((t) => t.trim()).filter(Boolean),
+      target_tags: this.policyTargetTags.split(',').map((t) => t.trim()).filter(Boolean),
     }).subscribe({
       next: () => {
         this.busy.set(false);
@@ -711,8 +797,11 @@ export class RotationPage implements OnInit, OnDestroy {
         this.policyCron = '0 3 * * 0';
         this.policyMaxAgeDays = 90;
         this.policyTags = '';
+        this.policyTargetTags = '';
+        this.policyAlgorithm = 'ed25519';
         this.policySoak = 24;
         this.policyCanary = 10;
+        this.policyFailureThreshold = 10;
         this.policyApproval = false;
         this.policyEnabled = true;
         this.cronPreview.set([]);
@@ -721,6 +810,87 @@ export class RotationPage implements OnInit, OnDestroy {
       },
       error: (err: Error) => {
         this.busy.set(false);
+        this.error.set(err.message);
+      },
+    });
+  }
+
+  protected openEditPolicy(p: RotationPolicy): void {
+    this.policyFormError.set('');
+    this.editCronPreview.set([]);
+    this.editPolicyDraft = {
+      name: p.name,
+      cron_expr: p.cron_expr ?? '',
+      max_age_days: this.days(p.max_age_seconds),
+      algorithm: p.algorithm || 'ed25519',
+      key_tags: (p.selector.key_tags ?? []).join(', '),
+      target_tags: (p.selector.target_tags ?? []).join(', '),
+      soak_hours: this.hours(p.soak_period_seconds),
+      canary_percent: p.canary_percent,
+      failure_threshold: p.failure_threshold,
+      approval_required: p.approval_required,
+      enabled: p.enabled,
+    };
+    this.editingPolicy.set(p);
+  }
+
+  protected previewEditCron(): void {
+    this.policyFormError.set('');
+    this.editCronPreview.set([]);
+    const expr = this.editPolicyDraft.cron_expr.trim();
+    if (!expr) return;
+    this.api.previewSchedule(expr).subscribe({
+      next: (res) => this.editCronPreview.set(
+        res.next_runs.slice(0, 3).map((t) => new Date(t).toLocaleString())),
+      error: (err: Error) => this.policyFormError.set(err.message),
+    });
+  }
+
+  protected saveEditPolicy(p: RotationPolicy): void {
+    const name = this.editPolicyDraft.name.trim();
+    if (!name) return;
+    this.busy.set(true);
+    this.policyFormError.set('');
+
+    this.api.updatePolicy(p.id, {
+      name,
+      enabled: this.editPolicyDraft.enabled,
+      cron_expr: this.editPolicyDraft.cron_expr.trim(),
+      max_age_days: this.editPolicyDraft.max_age_days,
+      algorithm: this.editPolicyDraft.algorithm,
+      soak_hours: this.editPolicyDraft.soak_hours,
+      canary_percent: this.editPolicyDraft.canary_percent,
+      failure_threshold: this.editPolicyDraft.failure_threshold,
+      approval_required: this.editPolicyDraft.approval_required,
+      key_tags: this.editPolicyDraft.key_tags.split(',').map((t) => t.trim()).filter(Boolean),
+      target_tags: this.editPolicyDraft.target_tags.split(',').map((t) => t.trim()).filter(Boolean),
+    }).subscribe({
+      next: (updated) => {
+        this.busy.set(false);
+        this.editingPolicy.set(null);
+        this.notice.set(`Schedule "${updated.name}" updated.`);
+        this.refresh();
+      },
+      error: (err: Error) => {
+        this.busy.set(false);
+        this.policyFormError.set(err.message);
+      },
+    });
+  }
+
+  protected togglePolicy(p: RotationPolicy): void {
+    this.policyBusyId.set(p.id);
+    this.error.set('');
+    this.api.updatePolicy(p.id, { enabled: !p.enabled }).subscribe({
+      next: (updated) => {
+        this.policyBusyId.set(null);
+        this.notice.set(updated.enabled
+          ? `Schedule "${updated.name}" enabled.`
+          : `Schedule "${updated.name}" disabled.`);
+        this.refresh();
+      },
+      error: (err: Error) => {
+        this.policyBusyId.set(null);
         this.error.set(err.message);
       },
     });

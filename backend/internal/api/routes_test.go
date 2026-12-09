@@ -118,10 +118,11 @@ func TestStepUpRoutesAreTheSensitiveOnes(t *testing.T) {
 	// that every route emitting or accepting whole private keys is gated by a
 	// second factor. Adding a new one without the gate should fail here.
 	want := map[string]bool{
-		"POST /api/v1/keys/{id}/reveal": true,
-		"POST /api/v1/backups":          true,
-		"POST /api/v1/restore":          true,
-		"POST /api/v1/vault/rotate-kek": true,
+		"POST /api/v1/keys/{id}/reveal":     true,
+		"POST /api/v1/backups":              true,
+		"GET /api/v1/backups/{id}/download": true,
+		"POST /api/v1/restore":              true,
+		"POST /api/v1/vault/rotate-kek":     true,
 	}
 
 	s := &Server{}

@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 
 import { Api } from '../../core/api';
@@ -9,9 +10,15 @@ import { Alerts } from '../../shared/alerts';
 import { Confirm } from '../../shared/confirm';
 import type { Job, JobLog } from '../../core/models';
 
+const JOB_TYPES = [
+  'deploy', 'reconcile', 'rotation.step', 'rotation.stage',
+  'rotation.verify', 'rotation.retire', 'webhook.deliver',
+  'consumer.deliver', 'backup.create',
+];
+
 @Component({
   selector: 'skm-jobs',
-  imports: [Alerts, DatePipe],
+  imports: [Alerts, DatePipe, FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .state { font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px;
@@ -27,13 +34,13 @@ import type { Job, JobLog } from '../../core/models';
     .log .at { color: var(--text-dim); flex-shrink: 0; }
     .log .warn { color: var(--warn); }
     .log .error { color: var(--danger); }
-    .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.8rem; }
+    .filters { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-bottom: 0.8rem; align-items: center; }
     .filters button.on { border-color: var(--accent); color: var(--accent); }
   `],
   template: `
     <p class="muted" style="margin-bottom: 1.2rem;">Monitor scheduled work and manual operations.</p>
 
-    <skm-alerts [error]="error" />
+    <skm-alerts [error]="error" [notice]="notice" />
 
     <p class="small faint">
       Every rotation step, deploy, and fleet check runs as a durable job.
@@ -46,6 +53,11 @@ import type { Job, JobLog } from '../../core/models';
         <button class="ghost sm" type="button" [class.on]="filter() === f.value"
                 (click)="setFilter(f.value)">{{ f.label }}</button>
       }
+      <span class="spacer"></span>
+      <select [ngModel]="typeFilter()" (ngModelChange)="setTypeFilter($event)" name="job-type" style="max-width: 190px;">
+        <option value="">All job types</option>
+        @for (t of jobTypes; track t) { <option [value]="t">{{ t }}</option> }
+      </select>
     </div>
 
     <div class="card" style="margin-bottom: 1.4rem;">
@@ -66,7 +78,12 @@ import type { Job, JobLog } from '../../core/models';
                   <td class="small faint" style="max-width: 28rem; overflow: hidden; text-overflow: ellipsis;">
                     {{ j.last_error || '' }}
                   </td>
-                  <td style="text-align: right;">
+                  <td style="text-align: right; white-space: nowrap;">
+                    @if ((j.state === 'dead' || j.state === 'failed') && auth.can('job.write')) {
+                      <button class="ghost sm" type="button" (click)="retry(j, $event)" [disabled]="busyId() !== null">
+                        @if (busyId() === j.id) { <span class="spinner"></span> } Retry
+                      </button>
+                    }
                     @if ((j.state === 'queued' || j.state === 'running') && auth.can('job.cancel')) {
                       <button class="ghost sm" type="button" (click)="cancel(j, $event)" [disabled]="busyId() !== null">
                         @if (busyId() === j.id) { <span class="spinner"></span> } Cancel
@@ -120,14 +137,19 @@ export class JobsPage implements OnInit, OnDestroy {
   protected readonly logs = signal<JobLog[]>([]);
   protected readonly selected = signal<Job | null>(null);
   protected readonly filter = signal<string>('');
+  protected readonly typeFilter = signal<string>('');
   protected readonly error = signal<string | null>(null);
+  protected readonly notice = signal<string | null>(null);
   protected readonly busyId = signal<string | null>(null);
 
+  protected readonly jobTypes = JOB_TYPES;
   protected readonly stateFilters = [
     { label: 'All', value: '' },
     { label: 'Running', value: 'running' },
     { label: 'Queued', value: 'queued' },
     { label: 'Dead', value: 'dead' },
+    { label: 'Failed', value: 'failed' },
+    { label: 'Cancelled', value: 'cancelled' },
     { label: 'Succeeded', value: 'succeeded' },
   ];
 
@@ -141,6 +163,8 @@ export class JobsPage implements OnInit, OnDestroy {
         const st = params.get('state') ?? '';
         const allowed = this.stateFilters.some((f) => f.value === st);
         this.filter.set(allowed ? st : '');
+        const tp = params.get('type') ?? '';
+        this.typeFilter.set(tp);
         this.refresh();
       });
     this.poller = setInterval(() => this.refresh(), 3000);
@@ -155,12 +179,20 @@ export class JobsPage implements OnInit, OnDestroy {
     this.refresh();
   }
 
+  protected setTypeFilter(value: string): void {
+    this.typeFilter.set(value);
+    this.refresh();
+  }
+
   protected refresh(): void {
     const state = this.filter();
-    this.api.listJobs(state ? { state: [state] } : {}).subscribe({
+    const type = this.typeFilter();
+    this.api.listJobs({
+      state: state ? [state] : undefined,
+      type: type ? [type] : undefined,
+    }).subscribe({
       next: (res) => {
         this.jobs.set(res.items);
-        // Update the selected job's state from the list
         const current = this.selected();
         if (current) {
           const updated = res.items.find((j) => j.id === current.id);
@@ -183,8 +215,6 @@ export class JobsPage implements OnInit, OnDestroy {
     this.pollLogs(j.id);
   }
 
-  /** Reads forward from the cursor so a long-running job's log is not
-   *  re-fetched in full on every poll. */
   private pollLogs(id: string): void {
     this.api.jobLogs(id, this.cursor).subscribe({
       next: (res) => {
@@ -194,6 +224,24 @@ export class JobsPage implements OnInit, OnDestroy {
         this.cursor = res.cursor;
       },
       error: (err: Error) => this.error.set(err.message),
+    });
+  }
+
+  protected retry(j: Job, ev: Event): void {
+    ev.stopPropagation();
+    this.busyId.set(j.id);
+    this.error.set(null);
+    this.notice.set(null);
+    this.api.retryJob(j.id).subscribe({
+      next: () => {
+        this.busyId.set(null);
+        this.notice.set('Job requeued.');
+        this.refresh();
+      },
+      error: (err: Error) => {
+        this.busyId.set(null);
+        this.error.set(err.message);
+      },
     });
   }
 

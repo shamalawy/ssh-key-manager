@@ -216,7 +216,7 @@ func run() error {
 		Snapshots: snapshotStore, Users: userStore, Rotations: rotationStore,
 		Jobs: jobStore, Webhooks: webhookStore, Backups: backupStore,
 		Discovery: discoveryStore, Audit: auditLog, Vault: v, Registry: registry,
-		Events: publisher, Scheduler: scheduler, Log: log, Issuer: "SKM",
+		Events: publisher, Dispatcher: dispatcher, Scheduler: scheduler, Log: log, Issuer: "SKM",
 		DB: pool, PublicURL: cfg.PublicURL, TrustedProxies: cfg.TrustedProxies,
 		OutboundPolicy: outboundPolicy,
 	}

@@ -624,3 +624,67 @@ func TestMaterialNeedingRewrap(t *testing.T) {
 		t.Errorf("got %d keys needing rewrap at the current version, want 0", len(none))
 	}
 }
+
+func TestCredentialAndConsumerUpdate(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	creds := NewCredentials(pool)
+	keys := NewKeys(pool)
+	consumers := NewConsumers(pool)
+
+	k, err := keys.Create(ctx, sampleKey("cred-key", "SHA256:ck1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sealed := &vault.Sealed{
+		KEKVersion: 1,
+		WrappedDEK: []byte("dek"),
+		Ciphertext: []byte("secret-bytes"),
+	}
+	c, err := creds.Create(ctx, &Credential{
+		Name: "orig-cred", Kind: CredSSHKey, Username: "ubuntu",
+	}, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Metadata update preserves sealed secret.
+	c.Name = "renamed-cred"
+	c.Username = "ec2-user"
+	updated, err := creds.Update(ctx, c, false, nil, false)
+	if err != nil {
+		t.Fatalf("metadata Update: %v", err)
+	}
+	if updated.Name != "renamed-cred" || updated.Username != "ec2-user" || !updated.HasSecret {
+		t.Fatalf("unexpected credential after metadata update: %+v", updated)
+	}
+
+	// Switching to key_id clears secret and binds KeyID.
+	updated.KeyID = &k.ID
+	bound, err := creds.Update(ctx, updated, false, nil, true)
+	if err != nil {
+		t.Fatalf("key bind Update: %v", err)
+	}
+	if bound.HasSecret || bound.KeyID == nil || *bound.KeyID != k.ID {
+		t.Fatalf("expected key_id bound & secret cleared, got %+v", bound)
+	}
+
+	// Consumer update
+	cons, err := consumers.Create(ctx, &Consumer{
+		Name: "ci-hook", Kind: ConsumerWebhook, KeyID: k.ID,
+		Config: map[string]any{"url": "https://example.com/hook", "token": "keep-me"}, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cons.Name = "ci-hook-v2"
+	cons.Enabled = false
+	consUpdated, err := consumers.Update(ctx, cons)
+	if err != nil {
+		t.Fatalf("consumers.Update: %v", err)
+	}
+	if consUpdated.Name != "ci-hook-v2" || consUpdated.Enabled {
+		t.Fatalf("unexpected consumer update: %+v", consUpdated)
+	}
+}

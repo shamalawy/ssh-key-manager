@@ -1,7 +1,11 @@
 package api
 
 import (
+	"encoding/csv"
+	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -227,6 +231,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		writeError(w, badRequest("a key name is required"))
 		return
@@ -263,6 +268,7 @@ func (s *Server) handleImportKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || req.PrivateKey == "" {
 		writeError(w, badRequest("both a name and private_key are required"))
 		return
@@ -308,6 +314,11 @@ func (s *Server) handleUpdateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		writeError(w, badRequest("a key name is required"))
 		return
 	}
 
@@ -459,6 +470,7 @@ func (s *Server) handleCreateTarget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || req.Address == "" {
 		writeError(w, badRequest("both a name and address are required"))
 		return
@@ -807,6 +819,7 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" || req.Kind == "" {
 		writeError(w, badRequest("both a name and kind are required"))
 		return
@@ -843,6 +856,45 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 
 // ------------------------------------------------------------------ audit ---
 
+func parseAuditTime(raw string, endOfDay bool) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC(), nil
+	}
+	if t, err := time.Parse("2006-01-02", raw); err == nil {
+		if endOfDay {
+			return t.UTC().Add(24*time.Hour - time.Nanosecond), nil
+		}
+		return t.UTC(), nil
+	}
+	return time.Time{}, badRequest("date filter %q must be RFC 3339 or YYYY-MM-DD", raw)
+}
+
+func parseAuditFilter(r *http.Request, tenantID uuid.UUID, defaultLimit int) (audit.Filter, error) {
+	since, err := parseAuditTime(r.URL.Query().Get("since"), false)
+	if err != nil {
+		return audit.Filter{}, err
+	}
+	until, err := parseAuditTime(r.URL.Query().Get("until"), true)
+	if err != nil {
+		return audit.Filter{}, err
+	}
+	return audit.Filter{
+		TenantID:     tenantID,
+		Actions:      queryList(r, "action"),
+		ActorName:    strings.TrimSpace(r.URL.Query().Get("actor")),
+		ResourceType: strings.TrimSpace(r.URL.Query().Get("resource_type")),
+		Outcome:      audit.Outcome(strings.TrimSpace(r.URL.Query().Get("outcome"))),
+		Since:        since,
+		Until:        until,
+		Limit:        queryInt(r, "limit", defaultLimit),
+		BeforeSeq:    int64(queryInt(r, "before_seq", 0)),
+	}, nil
+}
+
 func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	subject := subjectFrom(r.Context())
 	if err := subject.Require(authz.PermAuditRead); err != nil {
@@ -850,13 +902,10 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter := audit.Filter{
-		TenantID:     subject.TenantID,
-		Actions:      queryList(r, "action"),
-		ResourceType: r.URL.Query().Get("resource_type"),
-		Outcome:      audit.Outcome(r.URL.Query().Get("outcome")),
-		Limit:        queryInt(r, "limit", 100),
-		BeforeSeq:    int64(queryInt(r, "before_seq", 0)),
+	filter, err := parseAuditFilter(r, subject.TenantID, 100)
+	if err != nil {
+		writeError(w, err)
+		return
 	}
 
 	items, err := s.Audit.Query(r.Context(), filter)
@@ -865,6 +914,95 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, wrapList(items, len(items)))
+}
+
+func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermAuditExport); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "json"
+	}
+	if format != "json" && format != "csv" {
+		writeError(w, badRequest("format must be json or csv"))
+		return
+	}
+
+	filter, err := parseAuditFilter(r, subject.TenantID, 1000)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	items, err := s.Audit.Query(r.Context(), filter)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if items == nil {
+		items = []audit.Record{}
+	}
+
+	stamp := time.Now().UTC().Format("20060102-150405")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+
+	if format == "csv" {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="skm-audit-`+stamp+`.csv"`)
+		w.WriteHeader(http.StatusOK)
+
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{
+			"seq", "occurred_at", "actor_type", "actor_name", "action",
+			"resource_type", "resource_name", "outcome", "ip_address",
+			"detail", "hash", "prev_hash",
+		})
+		for _, rec := range items {
+			detailJSON, _ := json.Marshal(rec.Detail)
+			_ = cw.Write([]string{
+				strconv.FormatInt(rec.Seq, 10),
+				rec.OccurredAt.UTC().Format(time.RFC3339),
+				string(rec.ActorType),
+				csvSafe(rec.ActorName),
+				rec.Action,
+				rec.ResourceType,
+				csvSafe(rec.ResourceName),
+				string(rec.Outcome),
+				rec.IPAddress,
+				csvSafe(string(detailJSON)),
+				rec.Hash,
+				rec.PrevHash,
+			})
+		}
+		cw.Flush()
+		return
+	}
+
+	w.Header().Set("Content-Disposition", `attachment; filename="skm-audit-`+stamp+`.json"`)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exported_at": time.Now().UTC(),
+		"total":       len(items),
+		"items":       items,
+	})
+}
+
+// csvSafe neutralises formula-injection prefixes when audit strings are opened in
+// spreadsheet applications.
+func csvSafe(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	default:
+		return s
+	}
 }
 
 func (s *Server) handleVerifyAudit(w http.ResponseWriter, r *http.Request) {

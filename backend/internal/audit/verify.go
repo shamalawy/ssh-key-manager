@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,6 +103,7 @@ type Filter struct {
 	TenantID     uuid.UUID
 	Actions      []string
 	ActorID      *uuid.UUID
+	ActorName    string
 	ResourceType string
 	ResourceID   *uuid.UUID
 	Outcome      Outcome
@@ -144,6 +146,9 @@ func (l *Logger) Query(ctx context.Context, f Filter) ([]Record, error) {
 	}
 	if f.ActorID != nil {
 		add(" AND actor_id = $%d", *f.ActorID)
+	}
+	if s := strings.TrimSpace(f.ActorName); s != "" {
+		add(" AND lower(actor_name) LIKE $%d", "%"+strings.ToLower(s)+"%")
 	}
 	if f.ResourceType != "" {
 		add(" AND resource_type = $%d", f.ResourceType)

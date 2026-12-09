@@ -573,6 +573,16 @@ export interface TotpEnrolment {
   recovery_codes: string[];
 }
 
+export interface SessionInfo {
+  id: string;
+  ip_address: string;
+  user_agent: string;
+  mfa_verified_at?: string;
+  created_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
 // --------------------------------------------------------- api reference ---
 
 /** The parts of an OpenAPI document the reference screen renders. */

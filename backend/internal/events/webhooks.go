@@ -111,6 +111,68 @@ func (d *Dispatcher) Drain(ctx context.Context, limit int) (int, error) {
 	return len(due), nil
 }
 
+// SendTest sends a signed test ping to a webhook immediately and records the outcome.
+func (d *Dispatcher) SendTest(ctx context.Context, tenantID, webhookID uuid.UUID) (*store.WebhookDelivery, error) {
+	hook, err := d.webhooks.Get(ctx, tenantID, webhookID)
+	if err != nil {
+		return nil, err
+	}
+
+	ev := Event{
+		ID:           uuid.New(),
+		Type:         "webhook.test",
+		TenantID:     tenantID,
+		ResourceType: "webhook",
+		ResourceID:   &hook.ID,
+		ResourceName: hook.Name,
+		Data:         map[string]any{"message": "Test delivery from SKM"},
+		OccurredAt:   time.Now().UTC(),
+	}
+	payload, err := ev.JSON()
+	if err != nil {
+		return nil, fmt.Errorf("events: encoding test payload: %w", err)
+	}
+
+	delivery := &store.WebhookDelivery{
+		ID:        uuid.New(),
+		WebhookID: hook.ID,
+		Event:     ev.Type,
+		Payload:   payload,
+	}
+
+	status, body, sendErr := d.send(ctx, hook, delivery)
+	ok := sendErr == nil && status >= 200 && status < 300
+	respText := body
+	if sendErr != nil {
+		respText = sendErr.Error()
+	}
+
+	if d.webhooks == nil {
+		delivery.Attempts = 1
+		if status != 0 {
+			delivery.StatusCode = &status
+		}
+		delivery.Response = respText
+		delivery.WebhookName = hook.Name
+		now := time.Now()
+		delivery.CreatedAt = now
+		if ok {
+			delivery.State = store.DeliveryDelivered
+			delivery.DeliveredAt = &now
+		} else {
+			delivery.State = store.DeliveryFailed
+		}
+		return delivery, nil
+	}
+
+	saved, err := d.webhooks.RecordImmediateDelivery(ctx, delivery.ID, hook.ID, ev.Type, payload, status, respText, ok)
+	if err != nil {
+		return nil, err
+	}
+	saved.WebhookName = hook.Name
+	return saved, nil
+}
+
 func (d *Dispatcher) attempt(ctx context.Context, delivery *store.WebhookDelivery) {
 	hook, err := d.webhooks.Get(ctx, store.DefaultTenantID, delivery.WebhookID)
 	if err != nil {

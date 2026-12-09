@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/db"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/dbtest"
 )
@@ -514,5 +515,39 @@ func TestPurgeKeepsFailuresAndDropsSuccesses(t *testing.T) {
 	// A dead job is evidence. It stays.
 	if _, err := jobs.Get(ctx, DefaultTenantID, failed.ID); err != nil {
 		t.Errorf("a dead job was purged: %v", err)
+	}
+}
+
+func TestRetryJob(t *testing.T) {
+	ctx := context.Background()
+	jobs, _ := jobRepo(t)
+
+	job, err := jobs.Enqueue(ctx, &Job{Type: JobTypeDeploy, MaxAttempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.Dequeue(ctx, "worker-1", nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.Fail(ctx, job.ID, errors.New("boom"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	retried, err := jobs.Retry(ctx, DefaultTenantID, job.ID)
+	if err != nil {
+		t.Fatalf("Retry dead job: %v", err)
+	}
+	if retried.State != JobQueued || retried.Attempts != 0 || retried.LastError != "" || retried.FinishedAt != nil {
+		t.Fatalf("retried job = %+v, want clean queued job", retried)
+	}
+
+	// Retrying a queued/running/succeeded job must return ErrConflict.
+	if _, err := jobs.Retry(ctx, DefaultTenantID, job.ID); !errors.Is(err, ErrConflict) {
+		t.Errorf("Retry queued job = %v, want ErrConflict", err)
+	}
+
+	// Missing ID returns ErrNotFound.
+	if _, err := jobs.Retry(ctx, DefaultTenantID, uuid.New()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Retry unknown job = %v, want ErrNotFound", err)
 	}
 }

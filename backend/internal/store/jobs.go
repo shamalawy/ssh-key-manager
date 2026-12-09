@@ -293,6 +293,35 @@ func (s *Jobs) Cancel(ctx context.Context, tenantID, id uuid.UUID) error {
 	return nil
 }
 
+// Retry resets a dead or failed job so a worker picks it up again.
+func (s *Jobs) Retry(ctx context.Context, tenantID, id uuid.UUID) (*Job, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE jobs SET
+			state = 'queued',
+			attempts = 0,
+			run_after = now(),
+			last_error = '',
+			locked_by = '',
+			locked_at = NULL,
+			finished_at = NULL,
+			updated_at = now()
+		WHERE tenant_id = $1 AND id = $2 AND state IN ('dead', 'failed')
+		RETURNING `+jobColumns, tenantID, id)
+
+	j, err := scanJob(row)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			existing, getErr := s.Get(ctx, tenantID, id)
+			if getErr == nil {
+				return nil, fmt.Errorf("%w: only dead or failed jobs can be retried (job is %s)", ErrConflict, existing.State)
+			}
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("store: retrying job: %w", err)
+	}
+	return j, nil
+}
+
 // Heartbeat refreshes a lease so a long-running job is not reaped as stalled.
 func (s *Jobs) Heartbeat(ctx context.Context, id uuid.UUID, workerID string) error {
 	_, err := s.pool.Exec(ctx,

@@ -117,8 +117,9 @@ const KINDS: KindInfo[] = [
                     }
                   </td>
                   <td class="small faint">{{ c.created_at | date:'MMM d, y' }}</td>
-                  <td style="text-align: right;">
+                  <td style="text-align: right; white-space: nowrap;">
                     @if (auth.can('credential.write')) {
+                      <button class="ghost sm" type="button" [disabled]="busy()" (click)="openEdit(c)">Edit</button>
                       <button class="ghost sm" type="button" [disabled]="busy()" (click)="remove(c)">
                         @if (busy()) { <span class="spinner"></span> } Delete
                       </button>
@@ -243,6 +244,85 @@ const KINDS: KindInfo[] = [
         </div>
       </skm-modal>
     }
+
+    <!-- Edit ----------------------------------------------------------- -->
+    @if (editing(); as c) {
+      <skm-modal [title]="'Edit ' + c.name" [wide]="true" (close)="editing.set(null)">
+        @if (formError(); as message) { <div class="notice error">{{ message }}</div> }
+
+        <label>
+          <span class="label">Name</span>
+          <input [(ngModel)]="editDraft.name" name="edit-conn-name" />
+        </label>
+
+        <label>
+          <span class="label">Username</span>
+          <input [(ngModel)]="editDraft.username" name="edit-conn-user" />
+        </label>
+
+        @if (c.kind === 'ssh_key') {
+          <span class="label">Private key</span>
+          <div class="choices">
+            <label class="choice" [class.chosen]="editDraft.secretMode === 'keep'">
+              <input type="radio" name="edit-secret-mode" value="keep" [(ngModel)]="editDraft.secretMode" />
+              <span>
+                <strong>Keep current key</strong>
+                <div class="blurb">Update only the name or username.</div>
+              </span>
+            </label>
+            <label class="choice" [class.chosen]="editDraft.secretMode === 'paste'">
+              <input type="radio" name="edit-secret-mode" value="paste" [(ngModel)]="editDraft.secretMode" />
+              <span>
+                <strong>Replace with pasted or uploaded key</strong>
+                <div class="blurb">Overwrite the stored private key.</div>
+              </span>
+            </label>
+            <label class="choice" [class.chosen]="editDraft.secretMode === 'managed'">
+              <input type="radio" name="edit-secret-mode" value="managed" [(ngModel)]="editDraft.secretMode" [disabled]="usableKeys().length === 0" />
+              <span>
+                <strong>Switch to a managed key</strong>
+                <div class="blurb">Bind a key from the Keys page.</div>
+              </span>
+            </label>
+          </div>
+
+          @if (editDraft.secretMode === 'paste') {
+            <label>
+              <span class="label">Key file</span>
+              <input type="file" accept=".pem,.key,.txt" (change)="pickEditFile($event)" />
+            </label>
+            <label>
+              <span class="label">New private key</span>
+              <textarea class="pem" [(ngModel)]="editDraft.secret" name="edit-conn-pem"
+                        placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;…&#10;-----END RSA PRIVATE KEY-----"></textarea>
+            </label>
+          } @else if (editDraft.secretMode === 'managed') {
+            <label>
+              <span class="label">Managed key</span>
+              <select [(ngModel)]="editDraft.keyId" name="edit-conn-key">
+                <option value="">— choose a key —</option>
+                @for (k of usableKeys(); track k.id) {
+                  <option [value]="k.id">{{ k.name }} ({{ k.algorithm }})</option>
+                }
+              </select>
+            </label>
+          }
+        } @else {
+          <label>
+            <span class="label">New {{ c.kind === 'api_token' ? 'token' : 'password' }} (optional)</span>
+            <input type="password" [(ngModel)]="editDraft.secret" name="edit-conn-secret"
+                   placeholder="Leave blank to keep existing" autocomplete="new-password" />
+          </label>
+        }
+
+        <div class="row end" style="margin-top: 1rem;">
+          <button type="button" (click)="editing.set(null)">Cancel</button>
+          <button class="primary" type="button" [disabled]="busy() || !editValid()" (click)="saveEdit(c)">
+            @if (busy()) { <span class="spinner"></span> } Save changes
+          </button>
+        </div>
+      </skm-modal>
+    }
   `,
 })
 export class ConnectionsPage implements OnInit {
@@ -262,6 +342,7 @@ export class ConnectionsPage implements OnInit {
   protected readonly loading = signal(true);
   protected readonly busy = signal(false);
   protected readonly creating = signal(false);
+  protected readonly editing = signal<Credential | null>(null);
   protected readonly error = signal<string | null>(null);
   protected readonly notice = signal<string | null>(null);
   protected readonly formError = signal<string | null>(null);
@@ -271,6 +352,10 @@ export class ConnectionsPage implements OnInit {
   protected draft = {
     name: '', kind: 'ssh_key', username: '', secret: '',
     source: 'paste' as 'paste' | 'managed', keyId: '',
+  };
+  protected editDraft = {
+    name: '', username: '', secretMode: 'keep' as 'keep' | 'paste' | 'managed',
+    secret: '', keyId: '',
   };
 
   /**
@@ -361,6 +446,70 @@ export class ConnectionsPage implements OnInit {
         this.creating.set(false);
         this.notice.set(
           `Saved ${c.name}. Pick it when you add a server.`);
+        this.reload();
+      },
+      error: (err: Error) => {
+        this.busy.set(false);
+        this.formError.set(err.message);
+      },
+    });
+  }
+
+  protected openEdit(c: Credential): void {
+    this.editDraft = {
+      name: c.name,
+      username: c.username ?? '',
+      secretMode: 'keep',
+      secret: '',
+      keyId: c.key_id ?? '',
+    };
+    this.formError.set(null);
+    this.editing.set(c);
+  }
+
+  protected editValid(): boolean {
+    if (!this.editDraft.name.trim()) return false;
+    if (this.editDraft.secretMode === 'paste') return !!this.editDraft.secret.trim();
+    if (this.editDraft.secretMode === 'managed') return !!this.editDraft.keyId;
+    return true;
+  }
+
+  protected pickEditFile(ev: Event): void {
+    const file = (ev.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      this.editDraft.secret = String(reader.result ?? '');
+      this.cdr.markForCheck();
+    };
+    reader.onerror = () => {
+      this.formError.set(`Could not read ${file.name}.`);
+      this.cdr.markForCheck();
+    };
+    reader.readAsText(file);
+  }
+
+  protected saveEdit(c: Credential): void {
+    if (!this.editValid()) return;
+    this.busy.set(true);
+    this.formError.set(null);
+
+    const body: { name?: string; username?: string; secret?: string; key_id?: string } = {
+      name: this.editDraft.name.trim(),
+      username: this.editDraft.username.trim(),
+    };
+    if (c.kind === 'ssh_key') {
+      if (this.editDraft.secretMode === 'paste') body.secret = this.editDraft.secret;
+      else if (this.editDraft.secretMode === 'managed') body.key_id = this.editDraft.keyId;
+    } else if (this.editDraft.secret) {
+      body.secret = this.editDraft.secret;
+    }
+
+    this.api.updateCredential(c.id, body).subscribe({
+      next: (updated) => {
+        this.busy.set(false);
+        this.editing.set(null);
+        this.notice.set(`Updated ${updated.name}.`);
         this.reload();
       },
       error: (err: Error) => {

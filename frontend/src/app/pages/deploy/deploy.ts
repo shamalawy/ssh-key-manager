@@ -95,10 +95,10 @@ interface TableRow {
 
     <!-- Tabs ============================================================ -->
     <div class="tabs">
-      <button class="on" [class.on]="activeTab() === 'servers'" (click)="activeTab.set('servers')">
+      <button type="button" [class.on]="activeTab() === 'servers'" (click)="activeTab.set('servers')">
         Public key → servers
       </button>
-      <button [class.on]="activeTab() === 'clients'" (click)="activeTab.set('clients')">
+      <button type="button" [class.on]="activeTab() === 'clients'" (click)="activeTab.set('clients')">
         Private key → clients
       </button>
     </div>

@@ -9,6 +9,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
 import { Api } from '../../core/api';
@@ -16,11 +17,11 @@ import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
 import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
-import type { TotpEnrolment } from '../../core/models';
+import type { SessionInfo, TotpEnrolment } from '../../core/models';
 
 @Component({
   selector: 'skm-account-settings',
-  imports: [Alerts, FormsModule],
+  imports: [Alerts, DatePipe, FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .secret {
@@ -228,6 +229,44 @@ import type { TotpEnrolment } from '../../core/models';
     </div>
 
     <div class="card">
+      <div class="card-header"><h2>Active sessions</h2></div>
+      @if (sessionsLoading()) {
+        <div class="empty"><span class="spinner"></span> Loading…</div>
+      } @else if (sessions().length === 0) {
+        <div class="empty">No active sessions found.</div>
+      } @else {
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Session</th><th>IP address</th><th>2FA</th><th>Signed in</th><th>Expires</th><th></th></tr>
+            </thead>
+            <tbody>
+              @for (s of sessions(); track s.id) {
+                <tr>
+                  <td class="small">
+                    @if (s.current) {
+                      <span class="badge ok">current</span>
+                    }
+                    <span class="muted" [title]="s.user_agent || ''">{{ s.user_agent || 'Browser / API session' }}</span>
+                  </td>
+                  <td class="mono small">{{ s.ip_address || '—' }}</td>
+                  <td class="small">{{ s.mfa_verified_at ? 'yes' : 'no' }}</td>
+                  <td class="small faint">{{ s.created_at | date:'MMM d, HH:mm' }}</td>
+                  <td class="small faint">{{ s.expires_at | date:'MMM d, HH:mm' }}</td>
+                  <td style="text-align: right;">
+                    <button class="ghost sm" type="button" [disabled]="sessionBusyId() !== null" (click)="revokeSession(s)">
+                      @if (sessionBusyId() === s.id) { <span class="spinner"></span> } Revoke
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+    </div>
+
+    <div class="card">
       <div class="card-header"><h2>Your access</h2></div>
 
       @if (auth.identity(); as identity) {
@@ -269,6 +308,9 @@ export class AccountSettings implements OnInit {
 
   protected readonly enrolment = signal<TotpEnrolment | null>(null);
   protected readonly freshCodes = signal<string[] | null>(null);
+  protected readonly sessions = signal<SessionInfo[]>([]);
+  protected readonly sessionsLoading = signal(true);
+  protected readonly sessionBusyId = signal<string | null>(null);
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly notice = signal<string | null>(null);
@@ -311,7 +353,51 @@ export class AccountSettings implements OnInit {
   }
 
   ngOnInit(): void {
-    // No initialization needed - MFA status loaded by Auth service
+    this.loadSessions();
+  }
+
+  protected loadSessions(): void {
+    this.sessionsLoading.set(true);
+    this.api.listSessions().subscribe({
+      next: (r) => {
+        this.sessions.set(r.items);
+        this.sessionsLoading.set(false);
+      },
+      error: () => {
+        this.sessionsLoading.set(false);
+      },
+    });
+  }
+
+  protected async revokeSession(s: SessionInfo): Promise<void> {
+    const title = s.current ? 'Revoke your current session?' : 'Revoke this session?';
+    const message = s.current
+      ? 'You will be signed out of this browser immediately.'
+      : 'That browser or device will have to sign in again.';
+    if (!(await this.confirmDialog.ask({
+      title,
+      message,
+      action: 'Revoke',
+      danger: true,
+    }))) return;
+
+    this.sessionBusyId.set(s.id);
+    this.error.set(null);
+    this.api.revokeSession(s.id).subscribe({
+      next: () => {
+        this.sessionBusyId.set(null);
+        if (s.current) {
+          this.auth.expireSession();
+          return;
+        }
+        this.notice.set('Session revoked.');
+        this.loadSessions();
+      },
+      error: (err: Error) => {
+        this.sessionBusyId.set(null);
+        this.error.set(err.message);
+      },
+    });
   }
 
   protected enrol(): void {
@@ -379,6 +465,7 @@ export class AccountSettings implements OnInit {
         this.busy.set(false);
         this.passwords = { current: '', next: '', confirm: '' };
         this.notice.set('Password changed. All other sessions have been signed out.');
+        this.loadSessions();
       },
       error: (err: Error) => { this.busy.set(false); this.error.set(err.message); },
     });

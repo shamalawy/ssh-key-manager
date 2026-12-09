@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/shamalawy/ssh-key-manager/backend/internal/audit"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/cronx"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/keys"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/service"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
 )
@@ -242,6 +245,141 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, policy)
+}
+
+func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(permRotationWrite); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var req struct {
+		Name             *string   `json:"name"`
+		Enabled          *bool     `json:"enabled"`
+		CronExpr         *string   `json:"cron_expr"`
+		MaxAgeDays       *int      `json:"max_age_days"`
+		Algorithm        *string   `json:"algorithm"`
+		SoakHours        *int      `json:"soak_hours"`
+		CanaryPercent    *int      `json:"canary_percent"`
+		FailureThreshold *int      `json:"failure_threshold"`
+		ApprovalRequired *bool     `json:"approval_required"`
+		KeyTags          *[]string `json:"key_tags"`
+		TargetTags       *[]string `json:"target_tags"`
+		KeyClass         *string   `json:"key_class"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+
+	policy, err := s.Rotations.GetPolicy(r.Context(), subject.TenantID, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" {
+			writeError(w, badRequest("a policy name is required"))
+			return
+		}
+		policy.Name = name
+	}
+	if req.CronExpr != nil {
+		expr := strings.TrimSpace(*req.CronExpr)
+		policy.CronExpr = expr
+		if expr != "" {
+			next, err := cronx.NextAfter(expr, time.Now())
+			if err != nil {
+				writeError(w, badRequest("%v", err))
+				return
+			}
+			policy.NextRunAt = &next
+		} else {
+			next := time.Now().Add(time.Hour)
+			policy.NextRunAt = &next
+		}
+	}
+	if req.MaxAgeDays != nil {
+		if *req.MaxAgeDays < 0 {
+			writeError(w, badRequest("max_age_days must be 0 or greater"))
+			return
+		}
+		policy.MaxAgeSec = int64(*req.MaxAgeDays) * 24 * 3600
+	}
+	if req.Algorithm != nil {
+		algStr := strings.TrimSpace(*req.Algorithm)
+		if algStr != "" {
+			alg, err := keys.ParseAlgorithm(algStr)
+			if err != nil {
+				writeError(w, badRequest("%v", err))
+				return
+			}
+			policy.Algorithm = string(alg)
+		}
+	}
+	if req.SoakHours != nil {
+		if *req.SoakHours < 0 {
+			writeError(w, badRequest("soak_hours must be 0 or greater"))
+			return
+		}
+		policy.SoakPeriodSec = int64(*req.SoakHours) * 3600
+	}
+	if req.CanaryPercent != nil {
+		if *req.CanaryPercent < 0 || *req.CanaryPercent > 100 {
+			writeError(w, badRequest("canary_percent must be between 0 and 100"))
+			return
+		}
+		policy.CanaryPercent = *req.CanaryPercent
+	}
+	if req.FailureThreshold != nil {
+		if *req.FailureThreshold < 0 || *req.FailureThreshold > 100 {
+			writeError(w, badRequest("failure_threshold must be between 0 and 100"))
+			return
+		}
+		policy.FailureThreshold = *req.FailureThreshold
+	}
+	if req.ApprovalRequired != nil {
+		policy.ApprovalRequired = *req.ApprovalRequired
+	}
+	if req.KeyTags != nil {
+		policy.Selector.KeyTags = *req.KeyTags
+	}
+	if req.TargetTags != nil {
+		policy.Selector.TargetTags = *req.TargetTags
+	}
+	if req.KeyClass != nil {
+		policy.Selector.KeyClass = strings.TrimSpace(*req.KeyClass)
+	}
+	if req.Enabled != nil {
+		policy.Enabled = *req.Enabled
+		if policy.Enabled && policy.NextRunAt == nil {
+			if policy.CronExpr != "" {
+				if next, err := cronx.NextAfter(policy.CronExpr, time.Now()); err == nil {
+					policy.NextRunAt = &next
+				}
+			} else {
+				next := time.Now().Add(time.Hour)
+				policy.NextRunAt = &next
+			}
+		}
+	}
+
+	updated, err := s.Rotations.UpdatePolicy(r.Context(), policy)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.auditSimple(r, subject, audit.ActionPolicyUpdate, "rotation_policy", &updated.ID, updated.Name,
+		map[string]any{"enabled": updated.Enabled, "cron_expr": updated.CronExpr})
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleDeletePolicy(w http.ResponseWriter, r *http.Request) {

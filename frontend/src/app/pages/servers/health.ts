@@ -73,6 +73,53 @@ import type { DiscoveredKey, ReconcileResult, Target } from '../../core/models';
       }
     </div>
 
+    @if (lastScan(); as scan) {
+      <div class="card" style="margin-bottom: 1.4rem;">
+        <div class="card-header">
+          <h2>Last check: {{ scan.target_name }}</h2>
+          <div class="row" style="align-items: center;">
+            <span class="badge" [class]="scan.drift_state === 'in_sync' ? 'ok' : scan.drift_state === 'drifted' ? 'warn' : scan.drift_state === 'error' ? 'danger' : 'neutral'">
+              {{ syncStateLabel(scan.drift_state) }}
+            </span>
+            <span class="small faint">{{ scan.checked_at | date:'MMM d, HH:mm:ss' }}</span>
+            <button class="ghost sm" type="button" (click)="lastScan.set(null)">Dismiss</button>
+          </div>
+        </div>
+        @if (scan.principals.length === 0) {
+          <div class="empty">No managed logins were found on {{ scan.target_name }}.</div>
+        } @else {
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Login</th><th>Missing</th><th>Unexpected</th><th>Unmanaged</th><th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (p of scan.principals; track p.principal_id) {
+                  <tr>
+                    <td class="mono small">{{ p.username }}</td>
+                    <td class="small">{{ p.missing?.length ?? 0 }}</td>
+                    <td class="small">{{ p.unexpected?.length ?? 0 }}</td>
+                    <td class="small">{{ p.unmanaged?.length ?? 0 }}</td>
+                    <td class="small">
+                      @if (p.error) {
+                        <span class="danger-text">{{ p.error }}</span>
+                      } @else if (p.healed) {
+                        <span class="badge ok">healed</span>
+                      } @else {
+                        <span class="faint">checked</span>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+    }
+
     <div class="card">
       <div class="card-header">
         <h2>Keys SKM did not deploy</h2>
@@ -341,11 +388,13 @@ export class FleetHealthPage implements OnInit, OnDestroy {
 
   protected checkServer(t: Target): void {
     this.busyId.set(t.id);
+    this.error.set(null);
     this.api.reconcile(t.id).subscribe({
       next: (res) => {
         this.busyId.set(null);
         if ('principals' in res) {
-          this.notice.set('Check finished.');
+          this.lastScan.set(res);
+          this.notice.set(`Check finished for ${t.name}.`);
           this.refresh();
         } else {
           this.notice.set('Check queued.');

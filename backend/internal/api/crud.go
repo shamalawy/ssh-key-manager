@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/shamalawy/ssh-key-manager/backend/internal/audit"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/authz"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/store"
+	"github.com/shamalawy/ssh-key-manager/backend/internal/vault"
 )
 
 // The editing half of the API.
@@ -242,6 +244,89 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // ------------------------------------------------------------ credentials ---
+
+// handleUpdateCredential updates a credential's metadata and optionally replaces
+// its sealed secret or bound managed key.
+func (s *Server) handleUpdateCredential(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermCredentialWrite); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var req struct {
+		Name     *string    `json:"name"`
+		Username *string    `json:"username"`
+		Secret   *string    `json:"secret"`
+		KeyID    *uuid.UUID `json:"key_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	hasNewSecret := req.Secret != nil && *req.Secret != ""
+	if hasNewSecret && req.KeyID != nil {
+		writeError(w, badRequest("supply either secret or key_id, not both"))
+		return
+	}
+
+	existing, err := s.Credentials.Get(r.Context(), subject.TenantID, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" {
+			writeError(w, badRequest("a credential name is required"))
+			return
+		}
+		existing.Name = name
+	}
+	if req.Username != nil {
+		existing.Username = strings.TrimSpace(*req.Username)
+	}
+	if req.KeyID != nil && existing.Kind != store.CredSSHKey {
+		writeError(w, badRequest("only ssh_key credentials can reference a managed key"))
+		return
+	}
+
+	var (
+		updated       *store.Credential
+		replaceSecret bool
+		replaceKeyID  bool
+		sealed        *vault.Sealed
+	)
+	if hasNewSecret {
+		secret := []byte(*req.Secret)
+		defer vault.Zero(secret)
+		sealed, err = s.Vault.Encrypt(secret, []byte(id.String()))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		replaceSecret = true
+	} else if req.KeyID != nil {
+		existing.KeyID = req.KeyID
+		replaceKeyID = true
+	}
+
+	updated, err = s.Credentials.Update(r.Context(), existing, replaceSecret, sealed, replaceKeyID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	s.auditSimple(r, subject, audit.ActionCredentialUpdate, "credential", &updated.ID, updated.Name,
+		map[string]any{"secret_replaced": replaceSecret, "key_id_replaced": replaceKeyID})
+	writeJSON(w, http.StatusOK, updated)
+}
 
 func (s *Server) handleDeleteCredential(w http.ResponseWriter, r *http.Request) {
 	subject := subjectFrom(r.Context())

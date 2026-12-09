@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, throwError } from 'rxjs';
-import { catchError } from 'rxjs/operators';
+import { Observable, from, throwError } from 'rxjs';
+import { catchError, map, switchMap } from 'rxjs/operators';
 
 import type {
   ApiToken, Assignment, AuditEvent, Backup, BackupVerification, ChainVerification,
@@ -9,7 +9,7 @@ import type {
   Identity, Job, JobLog, ListResponse, LoginResponse, ManagedKey, NewToken,
   OpenApiDoc, PermissionInfo, Principal, ProbeResult, ReconcileResult,
   RestoreResult, Role, Rotation, RotationPlan, RotationPolicy, RotationTarget,
-  Snapshot, SystemStatus, Target, TotpEnrolment, User, VaultStatus,
+  SessionInfo, Snapshot, SystemStatus, Target, TotpEnrolment, User, VaultStatus,
   Webhook, WebhookDelivery,
 } from './models';
 
@@ -58,6 +58,14 @@ export class Api {
 
   changeOwnPassword(currentPassword: string, password: string): Observable<{ status: string }> {
     return this.post('/auth/password', { current_password: currentPassword, password });
+  }
+
+  listSessions(): Observable<ListResponse<SessionInfo>> {
+    return this.get<ListResponse<SessionInfo>>('/auth/sessions');
+  }
+
+  revokeSession(id: string): Observable<unknown> {
+    return this.delete(`/auth/sessions/${id}`);
   }
 
   // --------------------------------------------------------------- users ---
@@ -156,6 +164,12 @@ export class Api {
 
   importKey(body: { name: string; private_key: string; passphrase?: string; tags?: string[] }): Observable<ManagedKey> {
     return this.post<ManagedKey>('/keys/import', body);
+  }
+
+  updateKey(id: string, body: {
+    name: string; description: string; tags: string[]; expires_at: string | null;
+  }): Observable<ManagedKey> {
+    return this.patch<ManagedKey>(`/keys/${id}`, body);
   }
 
   /** Reveal requires a reason; it is recorded on the audit trail. */
@@ -324,13 +338,31 @@ export class Api {
     return this.post<Credential>('/credentials', body);
   }
 
+  updateCredential(id: string, body: {
+    name?: string; username?: string; secret?: string; key_id?: string;
+  }): Observable<Credential> {
+    return this.patch<Credential>(`/credentials/${id}`, body);
+  }
+
   // --------------------------------------------------------------- audit ---
 
-  listAudit(filter: { action?: string[]; outcome?: string; limit?: number } = {}): Observable<ListResponse<AuditEvent>> {
-    let params = new HttpParams().set('limit', String(filter.limit ?? 100));
-    filter.action?.forEach((a) => (params = params.append('action', a)));
-    if (filter.outcome) params = params.set('outcome', filter.outcome);
+  listAudit(filter: {
+    action?: string[]; actor?: string; resource_type?: string;
+    outcome?: string; since?: string; until?: string; limit?: number;
+  } = {}): Observable<ListResponse<AuditEvent>> {
+    const params = auditParams(filter, filter.limit ?? 100);
     return this.get<ListResponse<AuditEvent>>('/audit', params);
+  }
+
+  exportAudit(
+    format: 'json' | 'csv',
+    filter: {
+      action?: string[]; actor?: string; resource_type?: string;
+      outcome?: string; since?: string; until?: string; limit?: number;
+    } = {},
+  ): Observable<{ blob: Blob; filename: string }> {
+    const params = auditParams(filter, filter.limit ?? 1000).set('format', format);
+    return this.downloadBlob('/audit/export', `skm-audit.${format}`, params);
   }
 
   verifyAudit(): Observable<ChainVerification> {
@@ -407,6 +439,15 @@ export class Api {
     return this.post<RotationPolicy>('/rotation-policies', body);
   }
 
+  updatePolicy(id: string, body: {
+    name?: string; enabled?: boolean; cron_expr?: string; max_age_days?: number;
+    algorithm?: string; soak_hours?: number; canary_percent?: number;
+    failure_threshold?: number; approval_required?: boolean;
+    key_tags?: string[]; target_tags?: string[]; key_class?: string;
+  }): Observable<RotationPolicy> {
+    return this.patch<RotationPolicy>(`/rotation-policies/${id}`, body);
+  }
+
   deletePolicy(id: string): Observable<unknown> {
     return this.delete(`/rotation-policies/${id}`);
   }
@@ -437,6 +478,10 @@ export class Api {
 
   cancelJob(id: string): Observable<unknown> {
     return this.post(`/jobs/${id}/cancel`, {});
+  }
+
+  retryJob(id: string): Observable<Job> {
+    return this.post<Job>(`/jobs/${id}/retry`, {});
   }
 
   // ----------------------------------------------------------- reconcile ---
@@ -478,6 +523,10 @@ export class Api {
     return this.post<RestoreResult>('/restore', body);
   }
 
+  downloadBackup(id: string): Observable<{ blob: Blob; filename: string }> {
+    return this.downloadBlob(`/backups/${id}/download`, `backup-${id.slice(0, 8)}.skmbak`);
+  }
+
   deleteBackup(id: string): Observable<unknown> {
     return this.delete(`/backups/${id}`);
   }
@@ -494,6 +543,12 @@ export class Api {
     config: Record<string, unknown>; enabled: boolean;
   }): Observable<Consumer> {
     return this.post<Consumer>('/consumers', body);
+  }
+
+  updateConsumer(id: string, body: {
+    name?: string; config?: Record<string, unknown>; enabled?: boolean;
+  }): Observable<Consumer> {
+    return this.patch<Consumer>(`/consumers/${id}`, body);
   }
 
   deliverConsumer(id: string): Observable<unknown> {
@@ -524,6 +579,10 @@ export class Api {
 
   deleteWebhook(id: string): Observable<unknown> {
     return this.delete(`/webhooks/${id}`);
+  }
+
+  testWebhook(id: string): Observable<WebhookDelivery> {
+    return this.post<WebhookDelivery>(`/webhooks/${id}/test`, {});
   }
 
   listDeliveries(webhookId?: string): Observable<ListResponse<WebhookDelivery>> {
@@ -562,6 +621,48 @@ export class Api {
     return this.http.request<T>('DELETE', BASE + path, { body, withCredentials: true })
       .pipe(catchError(normalise));
   }
+
+  private downloadBlob(
+    path: string,
+    fallbackFilename: string,
+    params?: HttpParams,
+  ): Observable<{ blob: Blob; filename: string }> {
+    return this.http.get(BASE + path, {
+      params,
+      responseType: 'blob',
+      observe: 'response',
+      withCredentials: true,
+    }).pipe(
+      map((res) => ({
+        blob: res.body ?? new Blob(),
+        filename: parseFilename(res.headers.get('Content-Disposition'), fallbackFilename),
+      })),
+      catchError(normaliseBlobError),
+    );
+  }
+}
+
+function auditParams(
+  filter: {
+    action?: string[]; actor?: string; resource_type?: string;
+    outcome?: string; since?: string; until?: string;
+  },
+  limit: number,
+): HttpParams {
+  let params = new HttpParams().set('limit', String(limit));
+  filter.action?.forEach((a) => (params = params.append('action', a)));
+  if (filter.actor) params = params.set('actor', filter.actor);
+  if (filter.resource_type) params = params.set('resource_type', filter.resource_type);
+  if (filter.outcome) params = params.set('outcome', filter.outcome);
+  if (filter.since) params = params.set('since', filter.since);
+  if (filter.until) params = params.set('until', filter.until);
+  return params;
+}
+
+function parseFilename(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const match = /filename="([^"]+)"/i.exec(disposition);
+  return match?.[1] || fallback;
 }
 
 /** tagParams renders repeated ?tag= filters, which both inventories accept. */
@@ -596,4 +697,27 @@ function normalise(err: HttpErrorResponse) {
   wrapped.code = body?.code;
   wrapped.status = err.status;
   return throwError(() => wrapped);
+}
+
+function normaliseBlobError(err: HttpErrorResponse): Observable<never> {
+  if (err.status === 0) {
+    return throwError(() => new Error('Cannot reach the SKM server. Is it running?'));
+  }
+  if (err.error instanceof Blob) {
+    return from(err.error.text()).pipe(
+      switchMap((text) => {
+        let parsed: { error?: string; code?: string } | null = null;
+        try {
+          parsed = JSON.parse(text) as { error?: string; code?: string };
+        } catch {
+          parsed = null;
+        }
+        const wrapped = new Error(parsed?.error ?? (text || err.message || 'Request failed')) as ApiError;
+        wrapped.code = parsed?.code;
+        wrapped.status = err.status;
+        return throwError(() => wrapped);
+      }),
+    );
+  }
+  return normalise(err);
 }

@@ -5,6 +5,7 @@ import { FormsModule } from '@angular/forms';
 import { Api, mfaRequired } from '../../core/api';
 import { Auth } from '../../core/auth';
 import { Alerts } from '../../shared/alerts';
+import { Clipboard } from '../../shared/clipboard';
 import { Confirm } from '../../shared/confirm';
 import { StepUp } from '../../shared/stepup';
 import type { Backup, BackupVerification } from '../../core/models';
@@ -28,6 +29,11 @@ import type { Backup, BackupVerification } from '../../core/models';
     <p class="muted" style="margin-bottom: 1.2rem;">Create archives of all private keys and metadata for recovery.</p>
 
     <skm-alerts [error]="error" [notice]="notice" />
+
+    @if (needsStepUp()) {
+      <skm-stepup message="This archive contains private keys (or requires a second factor verified in the last few minutes). Enter a current code to continue."
+                  (verified)="needsStepUp.set(false); runPending()" (cancelled)="needsStepUp.set(false); pending = null; busy.set(false)" />
+    }
 
     <div class="notice warn">
       <strong>An archive holds every private key SKM manages.</strong>
@@ -68,11 +74,6 @@ import type { Backup, BackupVerification } from '../../core/models';
             <p class="small" style="color: var(--danger);">Passphrase must be at least 12 characters.</p>
           }
 
-          @if (needsStepUp()) {
-            <skm-stepup message="This archive will contain every private key SKM holds, so it requires a second factor verified in the last few minutes. Enter a current code and the archive continues."
-                        (verified)="needsStepUp.set(false); runPending()" (cancelled)="needsStepUp.set(false); pending = null; busy.set(false)" />
-          }
-
           <div class="actions">
             <button class="primary" type="button" (click)="create()" [disabled]="!canCreate() || busy() || needsStepUp()">
               @if (busy()) { <span class="spinner"></span> } {{ busy() ? 'Working…' : 'Create archive' }}
@@ -111,6 +112,11 @@ import type { Backup, BackupVerification } from '../../core/models';
                   <td class="small faint">{{ b.created_at | date: 'short' }}</td>
                   <td style="text-align: right; white-space: nowrap;">
                     @if (auth.can('backup.read')) {
+                      @if (b.state === 'completed' || b.state === 'verified') {
+                        <button class="ghost sm" type="button" (click)="download(b)" [disabled]="busyId() !== null">
+                          @if (busyId() === b.id) { <span class="spinner"></span> } Download
+                        </button>
+                      }
                       <button class="ghost sm" type="button" (click)="verify(b)" [disabled]="busyId() !== null">
                         @if (busyId() === b.id) { <span class="spinner"></span> } Verify
                       </button>
@@ -135,6 +141,33 @@ import type { Backup, BackupVerification } from '../../core/models';
         <div class="empty">No archives yet.</div>
       }
     </div>
+
+    @if (auth.can('backup.restore')) {
+      <div class="card" style="margin-bottom: 1.4rem;">
+        <div class="card-header"><h2>Restore from file path</h2></div>
+        <div class="card-body">
+          <p class="small faint">
+            Restore an encrypted archive file already present on the SKM server
+            (for example when migrating into a fresh instance). Keys already present are skipped.
+          </p>
+          <div class="grid cols-2">
+            <label>
+              <span class="label">Archive file path</span>
+              <input [(ngModel)]="restorePath" name="restore-path" placeholder="/var/lib/skm/backups/backup.skmbak" />
+            </label>
+            <label>
+              <span class="label">Archive passphrase</span>
+              <input type="password" [(ngModel)]="restorePassphrase" name="restore-pass" autocomplete="current-password" />
+            </label>
+          </div>
+          <div class="actions">
+            <button type="button" [disabled]="busy() || !restorePath.trim() || !restorePassphrase" (click)="restoreFromPath()">
+              @if (busy()) { <span class="spinner"></span> } Restore from path
+            </button>
+          </div>
+        </div>
+      </div>
+    }
 
     @if (verification(); as v) {
       <div class="card">
@@ -186,6 +219,7 @@ import type { Backup, BackupVerification } from '../../core/models';
 export class BackupsPage implements OnInit {
   private readonly api = inject(Api);
   protected readonly auth = inject(Auth);
+  private readonly clipboard = inject(Clipboard);
   private readonly confirm = inject(Confirm);
 
   protected readonly backups = signal<Backup[]>([]);
@@ -205,6 +239,8 @@ export class BackupsPage implements OnInit {
   protected retainDays = 0;
   protected passphrase = '';
   protected passphraseConfirm = '';
+  protected restorePath = '';
+  protected restorePassphrase = '';
 
   ngOnInit(): void {
     this.refresh();
@@ -325,6 +361,41 @@ export class BackupsPage implements OnInit {
         this.notice.set('Restore complete.');
       },
       error: (err: Error) => { this.busyId.set(null); this.failed(err, () => this.restoreWith(b, passphrase)); },
+    });
+  }
+
+  protected restoreFromPath(): void {
+    const path = this.restorePath.trim();
+    const passphrase = this.restorePassphrase;
+    if (!path || !passphrase) return;
+
+    this.busy.set(true);
+    this.error.set(null);
+    this.verification.set(null);
+
+    this.api.restoreBackup({ path, passphrase }).subscribe({
+      next: (r) => {
+        this.busy.set(false);
+        this.restorePassphrase = '';
+        this.restoreResult.set(r);
+        this.notice.set('Restore from path complete.');
+      },
+      error: (err: Error) => this.failed(err, () => this.restoreFromPath()),
+    });
+  }
+
+  protected download(b: Backup): void {
+    this.busyId.set(b.id);
+    this.error.set(null);
+    this.api.downloadBackup(b.id).subscribe({
+      next: (res) => {
+        this.busyId.set(null);
+        this.clipboard.downloadBlob(res.filename, res.blob, `Downloaded ${res.filename}.`);
+      },
+      error: (err: Error) => {
+        this.busyId.set(null);
+        this.failed(err, () => this.download(b));
+      },
     });
   }
 

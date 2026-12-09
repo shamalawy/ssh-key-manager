@@ -112,6 +112,12 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                       @if (busyId() === c.id) { <span class="spinner"></span> }
                       Change key
                     </button>
+                    <button class="ghost sm" type="button" [disabled]="busyId() === c.id" (click)="openEditModal(c)">
+                      Edit
+                    </button>
+                    <button class="ghost sm" type="button" [disabled]="busyId() === c.id" (click)="toggleEnabled(c)">
+                      {{ c.enabled ? 'Disable' : 'Enable' }}
+                    </button>
                     <button class="ghost sm" type="button" [disabled]="busyId() === c.id" (click)="removeConsumer(c)">
                       @if (busyId() === c.id) { <span class="spinner"></span> }
                       Delete
@@ -125,9 +131,9 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
       </div>
     }
 
-    <!-- Add client modal -->
+    <!-- Add / Edit client modal -->
     @if (showAddModal()) {
-    <skm-modal title="Add client" [wide]="true" (close)="closeAddModal()">
+    <skm-modal [title]="editingClient() ? 'Edit ' + editingClient()!.name : 'Add client'" [wide]="true" (close)="closeAddModal()">
       <div>
         @if (modalError(); as message) { <div class="notice error" style="margin-bottom: 1rem;">{{ message }}</div> }
 
@@ -139,8 +145,18 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
             <input [ngModel]="consumerDraft().name" (ngModelChange)="updateDraft({ name: $event })" name="c-name" placeholder="ci-deploy-key" />
             <span class="hint">Any label that tells you what this is.</span>
           </label>
+          @if (editingClient(); as ec) {
+            <div class="row between" style="align-items: center; margin-top: 0.4rem;">
+              <span class="small muted">Kind: <strong>{{ consumerKindLabel(ec.kind) }}</strong></span>
+              <label class="checkbox" style="margin: 0;">
+                <input type="checkbox" [ngModel]="consumerDraft().enabled" (ngModelChange)="updateDraft({ enabled: $event })" name="c-enabled" />
+                <span>Enabled</span>
+              </label>
+            </div>
+          }
         </div>
 
+        @if (!editingClient()) {
         <!-- Step 2: Where? -->
         <div class="modal-step">
           <h3>Where should it go?</h3>
@@ -171,6 +187,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
             <span class="hint">Its private half is what gets sent.</span>
           </label>
         </div>
+        }
 
         <!-- Step 4: Config -->
         <div class="modal-step">
@@ -258,7 +275,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                 <label>
                   <span class="label">Vault token</span>
                   <input type="password" autocomplete="off" [ngModel]="consumerDraft().vaultToken" (ngModelChange)="updateDraft({ vaultToken: $event })" name="c-vtok"
-                         placeholder="hvs.…" />
+                         [placeholder]="editingClient() ? 'Leave blank to keep existing token' : 'hvs.…'" />
                 </label>
                 <label>
                   <span class="label">Private key field (optional)</span>
@@ -299,7 +316,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                 <label>
                   <span class="label">Service account token</span>
                   <input type="password" autocomplete="off" [ngModel]="consumerDraft().k8sToken" (ngModelChange)="updateDraft({ k8sToken: $event })" name="c-ktok"
-                         placeholder="eyJ…" />
+                         [placeholder]="editingClient() ? 'Leave blank to keep existing token' : 'eyJ…'" />
                 </label>
                 <label>
                   <span class="label">Private key field (optional)</span>
@@ -329,7 +346,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
               <label>
                 <span class="label">Bearer token (optional)</span>
                 <input type="password" autocomplete="off" [ngModel]="consumerDraft().webhookToken" (ngModelChange)="updateDraft({ webhookToken: $event })" name="c-whtok"
-                       placeholder="Optional Authorization bearer token" />
+                       [placeholder]="editingClient() ? 'Leave blank to keep existing token' : 'Optional Authorization bearer token'" />
               </label>
               <label class="checkbox" style="margin: 0;">
                 <input type="checkbox" [ngModel]="consumerDraft().allowInsecure" (ngModelChange)="updateDraft({ allowInsecure: $event })" name="c-whinsecure" />
@@ -355,7 +372,7 @@ import type { Consumer, ManagedKey, Principal, Target } from '../../core/models'
                   [disabled]="!consumerReady() || busy()"
                   (click)="createConsumer()">
             @if (busy()) { <span class="spinner"></span> }
-            Create client
+            {{ editingClient() ? 'Save changes' : 'Create client' }}
           </button>
           <button class="ghost" type="button" (click)="closeAddModal()">Cancel</button>
         </div>
@@ -418,8 +435,9 @@ export class ClientsPage implements OnInit {
     return this.clients().filter(c => c.name.toLowerCase().includes(filter));
   });
 
-  // Add modal
+  // Add / Edit modal
   protected readonly showAddModal = signal(false);
+  protected readonly editingClient = signal<Consumer | null>(null);
   protected readonly consumerDraft = signal(emptyConsumerDraft());
 
   // Change key modal
@@ -474,13 +492,26 @@ export class ClientsPage implements OnInit {
 
   protected openAddModal(): void {
     this.modalError.set(null);
+    this.editingClient.set(null);
     this.consumerDraft.set(emptyConsumerDraft());
     this.consumerPrincipals.set([]);
     this.showAddModal.set(true);
   }
 
+  protected openEditModal(c: Consumer): void {
+    this.modalError.set(null);
+    this.editingClient.set(c);
+    this.consumerDraft.set(draftFromConsumer(c));
+    this.consumerPrincipals.set([]);
+    if (c.kind === 'ssh_file' && this.consumerDraft().targetId) {
+      this.onConsumerTargetChange();
+    }
+    this.showAddModal.set(true);
+  }
+
   protected closeAddModal(): void {
     this.showAddModal.set(false);
+    this.editingClient.set(null);
     this.modalError.set(null);
     this.consumerDraft.set(emptyConsumerDraft());
     this.consumerPrincipals.set([]);
@@ -530,7 +561,8 @@ export class ClientsPage implements OnInit {
 
   protected consumerReady(): boolean {
     const d = this.consumerDraft();
-    if (!d.name.trim() || !d.keyId) return false;
+    const editing = this.editingClient() !== null;
+    if (!d.name.trim() || (!editing && !d.keyId)) return false;
     switch (d.kind) {
       case 'ssh_file':
         return !!d.targetId && !!d.username.trim() && !!d.path.trim();
@@ -540,13 +572,13 @@ export class ClientsPage implements OnInit {
         return !!d.vaultAddress.trim() &&
           !this.urlFieldError(d.vaultAddress, d.allowInsecure) &&
           !!d.vaultPath.trim() &&
-          !!d.vaultToken.trim();
+          (editing || !!d.vaultToken.trim());
       case 'kubernetes_secret':
         return !!d.k8sApiServer.trim() &&
           !this.urlFieldError(d.k8sApiServer, d.allowInsecure) &&
           !!d.k8sNamespace.trim() &&
           !!d.k8sSecretName.trim() &&
-          !!d.k8sToken.trim();
+          (editing || !!d.k8sToken.trim());
       case 'webhook':
         return !!d.webhookUrl.trim() && !this.urlFieldError(d.webhookUrl, d.allowInsecure);
       case 'env_export':
@@ -653,8 +685,31 @@ export class ClientsPage implements OnInit {
 
   private saveConsumer(config: Record<string, unknown>): void {
     const draft = this.consumerDraft();
+    const editing = this.editingClient();
     this.busy.set(true);
     this.modalError.set(null);
+
+    if (editing) {
+      this.api.updateConsumer(editing.id, {
+        name: draft.name.trim(),
+        config,
+        enabled: draft.enabled,
+      }).subscribe({
+        next: () => {
+          this.busy.set(false);
+          this.closeAddModal();
+          this.notice.set('Client updated.');
+          setTimeout(() => this.notice.set(null), 3000);
+          this.loadClients();
+        },
+        error: (err: Error) => {
+          this.busy.set(false);
+          this.modalError.set(err.message);
+        },
+      });
+      return;
+    }
+
     this.api.createConsumer({
       name: draft.name.trim(),
       kind: draft.kind,
@@ -672,6 +727,23 @@ export class ClientsPage implements OnInit {
       error: (err: Error) => {
         this.busy.set(false);
         this.modalError.set(err.message);
+      },
+    });
+  }
+
+  protected toggleEnabled(c: Consumer): void {
+    this.busyId.set(c.id);
+    this.api.updateConsumer(c.id, { enabled: !c.enabled }).subscribe({
+      next: () => {
+        this.busyId.set(null);
+        this.error.set(null);
+        this.notice.set(c.enabled ? `Disabled ${c.name}.` : `Enabled ${c.name}.`);
+        setTimeout(() => this.notice.set(null), 3000);
+        this.loadClients();
+      },
+      error: (err: Error) => {
+        this.busyId.set(null);
+        this.error.set(err.message);
       },
     });
   }
@@ -747,6 +819,7 @@ interface ConsumerDraft {
   name: string;
   kind: string;
   keyId: string;
+  enabled: boolean;
   targetId: string;
   username: string;
   path: string;
@@ -773,6 +846,7 @@ function emptyConsumerDraft(): ConsumerDraft {
     name: '',
     kind: 'ssh_file',
     keyId: '',
+    enabled: true,
     targetId: '',
     username: '',
     path: '',
@@ -793,4 +867,33 @@ function emptyConsumerDraft(): ConsumerDraft {
     publicKeyField: '',
     allowInsecure: false,
   };
+}
+
+function draftFromConsumer(c: Consumer): ConsumerDraft {
+  const cfg = (c.config ?? {}) as Record<string, unknown>;
+  const str = (k: string, def = '') => (typeof cfg[k] === 'string' ? (cfg[k] as string) : def);
+  const bool = (k: string, def = false) =>
+    typeof cfg[k] === 'boolean' ? (cfg[k] as boolean) : def;
+  const d = emptyConsumerDraft();
+  d.name = c.name;
+  d.kind = c.kind;
+  d.keyId = c.key_id;
+  d.enabled = c.enabled;
+  d.targetId = str('target_id');
+  d.username = str('username');
+  d.path = str('path');
+  d.filePath = str('path');
+  d.writePublic = bool('write_public', c.kind === 'ssh_file');
+  d.useSudo = bool('use_sudo', false);
+  d.vaultAddress = str('address');
+  d.vaultMount = str('mount', 'secret');
+  d.vaultPath = str('path');
+  d.k8sApiServer = str('api_server');
+  d.k8sNamespace = str('namespace', 'default');
+  d.k8sSecretName = str('secret_name');
+  d.webhookUrl = str('url');
+  d.privateKeyField = str('private_key_field');
+  d.publicKeyField = str('public_key_field');
+  d.allowInsecure = bool('allow_insecure', false);
+  return d;
 }

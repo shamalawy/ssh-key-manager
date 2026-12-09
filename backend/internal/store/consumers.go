@@ -120,6 +120,35 @@ func (s *Consumers) List(ctx context.Context, tenantID uuid.UUID, keyID *uuid.UU
 	return out, rows.Err()
 }
 
+// Update modifies a consumer's name, configuration, or enabled flag.
+func (s *Consumers) Update(ctx context.Context, c *Consumer) (*Consumer, error) {
+	if c.Config == nil {
+		c.Config = map[string]any{}
+	}
+	config, err := json.Marshal(c.Config)
+	if err != nil {
+		return nil, fmt.Errorf("store: encoding consumer config: %w", err)
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		UPDATE consumers SET name = $3, config = $4, enabled = $5, updated_at = now()
+		WHERE tenant_id = $1 AND id = $2
+		RETURNING `+consumerColumns,
+		c.TenantID, c.ID, c.Name, config, c.Enabled)
+
+	updated, err := scanConsumer(row)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: a consumer named %q already exists", ErrConflict, c.Name)
+		}
+		return nil, fmt.Errorf("store: updating consumer: %w", err)
+	}
+	return updated, nil
+}
+
 // Rebind points a consumer at a different key, which is how a rotation hands
 // the new private key to the systems that use it.
 func (s *Consumers) Rebind(ctx context.Context, tenantID, id, keyID uuid.UUID) error {

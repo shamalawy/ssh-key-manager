@@ -541,6 +541,70 @@ func (s *BackupService) List(ctx context.Context, subject *authz.Subject, limit 
 	return s.backups.List(ctx, subject.TenantID, limit)
 }
 
+// OpenForDownload verifies permissions, fresh MFA, path containment, and writes
+// a fail-closed audit record before opening a backup archive for download.
+func (s *BackupService) OpenForDownload(ctx context.Context, subject *authz.Subject, id uuid.UUID) (*store.Backup, *os.File, error) {
+	if err := subject.Require(authz.PermBackupRead); err != nil {
+		return nil, nil, err
+	}
+
+	record, err := s.backups.Get(ctx, subject.TenantID, id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if record.Kind != store.BackupMetadata {
+		if err := subject.RequireFresh(authz.PermKeyReveal, BackupMFAWindow); err != nil {
+			s.recordDenied(ctx, subject, record.Name, err)
+			return nil, nil, fmt.Errorf("%w — this archive contains every private key, "+
+				"so downloading it is gated like revealing one. Verify your second factor, "+
+				"then try again", err)
+		}
+	} else {
+		if err := subject.RequireFresh(authz.PermBackupRead, BackupMFAWindow); err != nil {
+			s.recordDenied(ctx, subject, record.Name, err)
+			return nil, nil, fmt.Errorf("%w — downloading a backup requires a second factor "+
+				"verified within the last few minutes", err)
+		}
+	}
+
+	cleanDir := filepath.Clean(s.dir)
+	cleanLoc := filepath.Clean(record.Location)
+	rel, err := filepath.Rel(cleanDir, cleanLoc)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, nil, fmt.Errorf("service: archive path %q is outside the backup directory", record.Location)
+	}
+
+	f, err := os.Open(cleanLoc)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, fmt.Errorf("%w: archive file is missing on disk", store.ErrNotFound)
+		}
+		return nil, nil, fmt.Errorf("service: opening archive for download: %w", err)
+	}
+
+	if _, err := s.audit.Log(ctx, audit.Event{
+		TenantID:     subject.TenantID,
+		ActorType:    audit.ActorUser,
+		ActorID:      &subject.UserID,
+		ActorName:    subject.Username,
+		Action:       audit.ActionBackupDownload,
+		ResourceType: "backup",
+		ResourceID:   &id,
+		ResourceName: record.Name,
+		Outcome:      audit.OutcomeSuccess,
+		Detail: map[string]any{
+			"kind":       record.Kind,
+			"size_bytes": record.SizeBytes,
+		},
+	}); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("service: refusing backup download that cannot be audited: %w", err)
+	}
+
+	return record, f, nil
+}
+
 // Delete removes an archive and its record.
 func (s *BackupService) Delete(ctx context.Context, subject *authz.Subject, id uuid.UUID) error {
 	if err := subject.Require(authz.PermBackupCreate); err != nil {

@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
+import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
 import { Api } from '../../core/api';
@@ -10,7 +11,7 @@ import type { Webhook, WebhookDelivery } from '../../core/models';
 
 @Component({
   selector: 'skm-notification-settings',
-  imports: [Alerts, FormsModule],
+  imports: [Alerts, DatePipe, FormsModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`
     .secret {
@@ -30,6 +31,12 @@ import type { Webhook, WebhookDelivery } from '../../core/models';
       background: var(--accent-bg);
       color: var(--accent);
     }
+    .hdr-row { display: grid; grid-template-columns: 1fr 1.5fr auto; gap: 0.5rem; margin-bottom: 0.4rem; align-items: center; }
+    .resp-pre {
+      font-family: var(--mono); font-size: 0.76rem; color: var(--text-muted);
+      margin: 0.4rem 0 0; white-space: pre-wrap; word-break: break-word; max-height: 12rem; overflow-y: auto;
+    }
+    tr.expandable { cursor: pointer; }
   `],
   template: `
     <p class="muted" style="margin-bottom: 1.2rem;">Send events to a URL.</p>
@@ -48,8 +55,8 @@ import type { Webhook, WebhookDelivery } from '../../core/models';
 
         @if (auth.can('webhook.write')) {
           <div class="grid cols-2">
-            <label>Name <input [(ngModel)]="hookName" placeholder="ops-slack-bridge" /></label>
-            <label>URL <input [(ngModel)]="hookUrl" placeholder="https://hooks.example.com/skm" /></label>
+            <label>Name <input [(ngModel)]="hookName" name="hook-name" placeholder="ops-slack-bridge" /></label>
+            <label>URL <input [(ngModel)]="hookUrl" name="hook-url" placeholder="https://hooks.example.com/skm" /></label>
           </div>
 
           <div style="margin: 0.6rem 0;">
@@ -62,6 +69,20 @@ import type { Webhook, WebhookDelivery } from '../../core/models';
                         (click)="toggleEvent(e)">{{ e }}</button>
               }
             </div>
+          </div>
+
+          <div style="margin: 0.8rem 0;">
+            <div class="row between" style="align-items: center; margin-bottom: 0.35rem;">
+              <span class="label small faint" style="margin: 0;">Custom headers (optional)</span>
+              <button class="ghost sm" type="button" (click)="addHeaderRow()">+ Add header</button>
+            </div>
+            @for (h of hookHeaders(); track $index) {
+              <div class="hdr-row">
+                <input [(ngModel)]="h.key" [name]="'hdr-k-' + $index" [attr.name]="'hdr-k-' + $index" placeholder="Authorization" />
+                <input [(ngModel)]="h.value" [name]="'hdr-v-' + $index" [attr.name]="'hdr-v-' + $index" placeholder="Bearer …" />
+                <button class="ghost sm" type="button" aria-label="Remove header" (click)="removeHeaderRow($index)">✕</button>
+              </div>
+            }
           </div>
 
           <div class="actions">
@@ -96,11 +117,17 @@ import type { Webhook, WebhookDelivery } from '../../core/models';
                       {{ w.name }}
                       @if (!w.enabled) { <span class="small faint"> · disabled</span> }
                       @if (!w.has_secret) { <span class="small" style="color: var(--warn);"> · unsigned</span> }
+                      @if (headerCount(w) > 0) {
+                        <span class="small faint"> · {{ headerCount(w) }} header{{ headerCount(w) === 1 ? '' : 's' }}</span>
+                      }
                     </td>
                     <td class="small faint" style="max-width: 20rem; overflow: hidden; text-overflow: ellipsis;">{{ w.url }}</td>
                     <td class="small faint">{{ w.events.length ? w.events.length + ' selected' : 'all' }}</td>
                     <td style="text-align: right; white-space: nowrap;">
                       @if (auth.can('webhook.write')) {
+                        <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="sendTest(w)">
+                          @if (busyId() === w.id) { <span class="spinner"></span> } Send test
+                        </button>
                         <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="toggleWebhook(w)">
                           {{ w.enabled ? 'Disable' : 'Enable' }}
                         </button>
@@ -117,24 +144,42 @@ import type { Webhook, WebhookDelivery } from '../../core/models';
             <h3 class="small" style="margin-top: 1rem;">Recent deliveries</h3>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Event</th><th>Endpoint</th><th>Status</th><th>Attempts</th><th></th></tr></thead>
+                <thead><tr><th>Event</th><th>Endpoint</th><th>Status</th><th>Time</th><th>Response / error</th><th>Attempts</th><th></th></tr></thead>
                 <tbody>
                   @for (d of deliveries(); track d.id) {
-                    <tr>
+                    <tr class="expandable" (click)="toggleDelivery(d.id)">
                       <td class="small"><code>{{ d.event }}</code></td>
                       <td class="small faint">{{ d.webhook_name }}</td>
-                      <td class="small" [style.color]="d.state === 'delivered' ? 'var(--ok)' : d.state === 'dead' ? 'var(--danger)' : ''">
+                      <td class="small" [style.color]="d.state === 'delivered' ? 'var(--ok)' : (d.state === 'dead' || d.state === 'failed') ? 'var(--danger)' : ''">
                         {{ d.state }}@if (d.status_code) { · {{ d.status_code }} }
+                      </td>
+                      <td class="small faint" style="white-space: nowrap;">
+                        {{ (d.delivered_at || d.created_at) | date:'MMM d, HH:mm:ss' }}
+                      </td>
+                      <td class="small faint truncate" style="max-width: 18rem;" [title]="d.response || ''">
+                        {{ d.response || '—' }}
                       </td>
                       <td class="small faint">{{ d.attempts }}</td>
                       <td style="text-align: right;">
                         @if (d.state !== 'delivered' && auth.can('webhook.write')) {
-                          <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="replay(d)">
+                          <button class="ghost sm" type="button" [disabled]="busyId() !== null" (click)="replay(d); $event.stopPropagation()">
                             @if (busyId() === d.id) { <span class="spinner"></span> } Replay
                           </button>
                         }
                       </td>
                     </tr>
+                    @if (expandedDeliveryId() === d.id) {
+                      <tr>
+                        <td colspan="7" style="background: var(--bg-input);">
+                          <div class="small faint">
+                            Created: {{ d.created_at | date:'medium' }}
+                            @if (d.delivered_at) { · Delivered: {{ d.delivered_at | date:'medium' }} }
+                            @if (d.next_retry_at) { · Next retry: {{ d.next_retry_at | date:'medium' }} }
+                          </div>
+                          <pre class="resp-pre">{{ d.response || '(empty response body)' }}</pre>
+                        </td>
+                      </tr>
+                    }
                   }
                 </tbody>
               </table>
@@ -157,6 +202,7 @@ export class NotificationSettings implements OnInit {
   protected readonly deliveries = signal<WebhookDelivery[]>([]);
   protected readonly eventTypes = signal<string[]>([]);
   protected readonly newSecret = signal<string | null>(null);
+  protected readonly expandedDeliveryId = signal<string | null>(null);
 
   protected readonly busy = signal(false);
   protected readonly busyId = signal<string | null>(null);
@@ -166,6 +212,7 @@ export class NotificationSettings implements OnInit {
   protected hookName = '';
   protected hookUrl = '';
   protected readonly hookEvents = new Set<string>();
+  protected readonly hookHeaders = signal<{ key: string; value: string }[]>([]);
 
   ngOnInit(): void {
     if (this.auth.can('webhook.write')) {
@@ -191,15 +238,39 @@ export class NotificationSettings implements OnInit {
     else this.hookEvents.add(e);
   }
 
+  protected addHeaderRow(): void {
+    this.hookHeaders.update((list) => [...list, { key: '', value: '' }]);
+  }
+
+  protected removeHeaderRow(index: number): void {
+    this.hookHeaders.update((list) => list.filter((_, i) => i !== index));
+  }
+
+  protected headerCount(w: Webhook): number {
+    return Object.keys(w.headers ?? {}).length;
+  }
+
+  protected toggleDelivery(id: string): void {
+    this.expandedDeliveryId.set(this.expandedDeliveryId() === id ? null : id);
+  }
+
   protected createWebhook(): void {
     this.busy.set(true);
     this.error.set(null);
+    this.notice.set(null);
     this.newSecret.set(null);
+
+    const headers: Record<string, string> = {};
+    for (const row of this.hookHeaders()) {
+      const k = row.key.trim();
+      if (k) headers[k] = row.value;
+    }
 
     this.api.createWebhook({
       name: this.hookName,
       url: this.hookUrl,
       events: [...this.hookEvents],
+      headers: Object.keys(headers).length ? headers : undefined,
       enabled: true,
     }).subscribe({
       next: (res) => {
@@ -208,9 +279,32 @@ export class NotificationSettings implements OnInit {
         this.hookName = '';
         this.hookUrl = '';
         this.hookEvents.clear();
+        this.hookHeaders.set([]);
         this.loadWebhooks();
       },
       error: (err: Error) => { this.busy.set(false); this.error.set(err.message); },
+    });
+  }
+
+  protected sendTest(w: Webhook): void {
+    this.busyId.set(w.id);
+    this.error.set(null);
+    this.notice.set(null);
+    this.api.testWebhook(w.id).subscribe({
+      next: (d) => {
+        this.busyId.set(null);
+        if (d.state === 'delivered') {
+          this.notice.set(`Test event delivered to ${w.name} (${d.status_code ?? 200}).`);
+        } else {
+          this.error.set(`Test delivery to ${w.name} failed${d.status_code ? ` (${d.status_code})` : ''}: ${d.response || 'no response'}`);
+        }
+        this.expandedDeliveryId.set(d.id);
+        this.loadWebhooks();
+      },
+      error: (err: Error) => {
+        this.busyId.set(null);
+        this.error.set(err.message);
+      },
     });
   }
 

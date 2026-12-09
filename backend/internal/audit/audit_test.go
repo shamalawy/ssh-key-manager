@@ -232,13 +232,13 @@ func TestQueryFilters(t *testing.T) {
 	ctx := context.Background()
 
 	actor := uuid.New()
-	if _, err := logger.Log(ctx, Event{Action: ActionKeyCreate, ActorID: &actor, ActorType: ActorUser}); err != nil {
+	if _, err := logger.Log(ctx, Event{Action: ActionKeyCreate, ActorID: &actor, ActorName: "AliceAdmin", ActorType: ActorUser}); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
-	if _, err := logger.Log(ctx, Event{Action: ActionKeyReveal, Outcome: OutcomeDenied}); err != nil {
+	if _, err := logger.Log(ctx, Event{Action: ActionKeyReveal, ActorName: "bob", Outcome: OutcomeDenied}); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
-	if _, err := logger.Log(ctx, Event{Action: ActionKeyDeploy, ResourceType: "target"}); err != nil {
+	if _, err := logger.Log(ctx, Event{Action: ActionKeyDeploy, ActorName: "charlie", ResourceType: "target"}); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
 
@@ -251,10 +251,12 @@ func TestQueryFilters(t *testing.T) {
 		{"by action", Filter{Actions: []string{ActionKeyReveal}}, 1},
 		{"by two actions", Filter{Actions: []string{ActionKeyReveal, ActionKeyDeploy}}, 2},
 		{"by actor", Filter{ActorID: &actor}, 1},
+		{"by actor name", Filter{ActorName: "alice"}, 1},
 		{"by outcome", Filter{Outcome: OutcomeDenied}, 1},
 		{"by resource type", Filter{ResourceType: "target"}, 1},
 		{"limit", Filter{Limit: 2}, 2},
 		{"future window", Filter{Since: time.Now().Add(time.Hour)}, 0},
+		{"until past window", Filter{Until: time.Now().Add(-time.Hour)}, 0},
 		{"no match", Filter{Actions: []string{"nope.nothing"}}, 0},
 	}
 

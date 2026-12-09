@@ -152,6 +152,65 @@ func (s *Credentials) LoadSecret(ctx context.Context, tenantID, id uuid.UUID) (*
 	return &sealed, nil
 }
 
+// Update rewrites a credential's metadata and optionally replaces its sealed
+// secret or bound managed key. Leaving both replaceSecret and replaceKeyID
+// false keeps the existing authentication material intact.
+func (s *Credentials) Update(ctx context.Context, c *Credential, replaceSecret bool, secret *vault.Sealed, replaceKeyID bool) (*Credential, error) {
+	if c.Tags == nil {
+		c.Tags = []string{}
+	}
+
+	var (
+		row pgx.Row
+	)
+	switch {
+	case replaceSecret:
+		var kekVersion *int
+		var wrappedDEK, ciphertext []byte
+		if secret != nil {
+			kekVersion = &secret.KEKVersion
+			wrappedDEK = secret.WrappedDEK
+			ciphertext = secret.Ciphertext
+		}
+		row = s.pool.QueryRow(ctx, `
+			UPDATE credentials
+			SET name = $3, username = $4, tags = $5,
+				key_id = NULL, kek_version = $6, wrapped_dek = $7, ciphertext = $8,
+				updated_at = now()
+			WHERE tenant_id = $1 AND id = $2
+			RETURNING `+credentialColumns,
+			c.TenantID, c.ID, c.Name, c.Username, c.Tags, kekVersion, wrappedDEK, ciphertext)
+	case replaceKeyID:
+		row = s.pool.QueryRow(ctx, `
+			UPDATE credentials
+			SET name = $3, username = $4, tags = $5,
+				key_id = $6, kek_version = NULL, wrapped_dek = NULL, ciphertext = NULL,
+				updated_at = now()
+			WHERE tenant_id = $1 AND id = $2
+			RETURNING `+credentialColumns,
+			c.TenantID, c.ID, c.Name, c.Username, c.Tags, c.KeyID)
+	default:
+		row = s.pool.QueryRow(ctx, `
+			UPDATE credentials
+			SET name = $3, username = $4, tags = $5, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2
+			RETURNING `+credentialColumns,
+			c.TenantID, c.ID, c.Name, c.Username, c.Tags)
+	}
+
+	updated, err := scanCredential(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: credential %s", ErrNotFound, c.ID)
+	}
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: a credential named %q already exists", ErrConflict, c.Name)
+		}
+		return nil, fmt.Errorf("store: updating credential: %w", err)
+	}
+	return updated, nil
+}
+
 // Delete removes a credential. Targets referencing it keep working until their
 // next operation, which then fails with a clear message.
 func (s *Credentials) Delete(ctx context.Context, tenantID, id uuid.UUID) error {

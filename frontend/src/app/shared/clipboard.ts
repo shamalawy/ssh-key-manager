@@ -40,7 +40,14 @@ export class Clipboard {
     mime = 'text/plain',
     successMessage = `Downloaded ${filename}.`,
   ): void {
-    const blob = new Blob([content], { type: mime });
+    this.downloadBlob(filename, new Blob([content], { type: mime }), successMessage);
+  }
+
+  downloadBlob(
+    filename: string,
+    blob: Blob,
+    successMessage = `Downloaded ${filename}.`,
+  ): void {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

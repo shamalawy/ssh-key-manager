@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/shamalawy/ssh-key-manager/backend/internal/audit"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/authz"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/consumers"
 	"github.com/shamalawy/ssh-key-manager/backend/internal/events"
@@ -133,6 +137,26 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": id})
+}
+
+func (s *Server) handleRetryJob(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermJobWrite); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	job, err := s.Jobs.Retry(r.Context(), subject.TenantID, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.auditSimple(r, subject, audit.ActionJobRetry, "job", &job.ID, job.Type, nil)
+	writeJSON(w, http.StatusOK, job)
 }
 
 // --------------------------------------------------------------- reconcile ---
@@ -353,6 +377,47 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusNoContent, nil)
 }
 
+func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	record, f, err := s.Backup.OpenForDownload(r.Context(), subjectFrom(r.Context()), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	filename := sanitizeAttachmentName(filepath.Base(record.Location), "backup.skmbak")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	if info, err := f.Stat(); err == nil && info.Size() >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
+func sanitizeAttachmentName(name, fallback string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '-', r == '_':
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if out == "" {
+		return fallback
+	}
+	return out
+}
+
 // -------------------------------------------------------------- consumers ---
 
 func (s *Server) handleListConsumers(w http.ResponseWriter, r *http.Request) {
@@ -416,6 +481,58 @@ func (s *Server) handleCreateConsumer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleUpdateConsumer(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(authz.PermKeyReveal); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	var req struct {
+		Name    *string        `json:"name"`
+		Config  map[string]any `json:"config"`
+		Enabled *bool          `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
+		writeError(w, badRequest("a client name is required"))
+		return
+	}
+
+	existing, err := s.Consumers.Get(r.Context(), subject, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+
+	if req.Config != nil {
+		merged := service.MergeConsumerConfig(existing.Kind, existing.Config, req.Config)
+		if err := consumers.ValidateDestination(existing.Kind, merged, s.OutboundPolicy); err != nil {
+			if errors.Is(err, netguard.ErrBlocked) || errors.Is(err, consumers.ErrConfig) {
+				writeError(w, err)
+			} else {
+				writeError(w, badRequest("%v", err))
+			}
+			return
+		}
+	}
+
+	updated, err := s.Consumers.Update(r.Context(), subject, id, req.Name, req.Config, req.Enabled)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleDeliverConsumer(w http.ResponseWriter, r *http.Request) {
@@ -510,6 +627,12 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	if req.Name == "" || req.URL == "" {
 		writeError(w, badRequest("a webhook needs a name and a url"))
 		return
+	}
+	for k, v := range req.Headers {
+		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
+			writeError(w, badRequest("webhook header names must be non-empty and headers must not contain CR/LF"))
+			return
+		}
 	}
 	if err := s.OutboundPolicy.ValidateURL(req.URL); err != nil {
 		if errors.Is(err, netguard.ErrBlocked) {
@@ -615,6 +738,30 @@ func (s *Server) handleReplayDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"queued": id})
+}
+
+func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
+	subject := subjectFrom(r.Context())
+	if err := subject.Require(permWebhookWrite); err != nil {
+		writeError(w, err)
+		return
+	}
+	id, err := pathUUID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if s.Dispatcher == nil {
+		writeError(w, fmt.Errorf("service: webhook dispatcher is not configured"))
+		return
+	}
+
+	delivery, err := s.Dispatcher.SendTest(r.Context(), subject.TenantID, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, delivery)
 }
 
 func (s *Server) handleListEventTypes(w http.ResponseWriter, r *http.Request) {

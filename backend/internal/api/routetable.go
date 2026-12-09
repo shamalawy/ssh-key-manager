@@ -440,6 +440,18 @@ func (s *Server) routes() []Route {
 			},
 		},
 		{
+			Method: "PATCH", Path: "/api/v1/credentials/{id}", Handler: s.handleUpdateCredential,
+			Tag: "Targets", Summary: "Update a stored credential.",
+			Detail:     "Updates name or username while keeping the existing secret intact unless a replacement secret or key_id is provided.",
+			Permission: "credential.write",
+			Body: []Field{
+				{Name: "name", Type: "string", Description: "Replacement name."},
+				{Name: "username", Type: "string", Description: "Replacement login name."},
+				{Name: "secret", Type: "string", Description: "Replacement secret (clears key_id)."},
+				{Name: "key_id", Type: "string", Description: "Bind a managed key instead of a stored secret (ssh_key only)."},
+			},
+		},
+		{
 			Method: "DELETE", Path: "/api/v1/credentials/{id}", Handler: s.handleDeleteCredential,
 			Tag: "Targets", Summary: "Delete a credential.",
 			Detail:     "Refused while a target still refers to it, and the refusal names the targets rather than returning a constraint violation.",
@@ -572,6 +584,25 @@ func (s *Server) routes() []Route {
 			},
 		},
 		{
+			Method: "PATCH", Path: "/api/v1/rotation-policies/{id}", Handler: s.handleUpdatePolicy,
+			Tag: "Rotation", Summary: "Update a scheduled rotation policy.",
+			Permission: "rotation.write",
+			Body: []Field{
+				{Name: "name", Type: "string", Description: "Replacement policy name."},
+				{Name: "enabled", Type: "boolean", Description: "Whether the schedule fires."},
+				{Name: "cron_expr", Type: "string", Description: "Five-field cron expression."},
+				{Name: "max_age_days", Type: "integer", Description: "Rotate keys older than this many days."},
+				{Name: "algorithm", Type: "string", Description: "Algorithm for successors."},
+				{Name: "soak_hours", Type: "integer", Description: "Hours both keys stay live."},
+				{Name: "canary_percent", Type: "integer", Description: "Share of targets in the first wave."},
+				{Name: "failure_threshold", Type: "integer", Description: "Abort a wave above this many failures."},
+				{Name: "approval_required", Type: "boolean", Description: "Hold each run until approved."},
+				{Name: "key_tags", Type: "string[]", Description: "Cover keys carrying any of these tags."},
+				{Name: "target_tags", Type: "string[]", Description: "Restrict to targets carrying any of these tags."},
+				{Name: "key_class", Type: "string", Description: "Restrict to one key class."},
+			},
+		},
+		{
 			Method: "DELETE", Path: "/api/v1/rotation-policies/{id}", Handler: s.handleDeletePolicy,
 			Tag: "Rotation", Summary: "Delete a policy.",
 			Permission: "rotation.write",
@@ -615,6 +646,11 @@ func (s *Server) routes() []Route {
 			Method: "POST", Path: "/api/v1/jobs/{id}/cancel", Handler: s.handleCancelJob,
 			Tag: "Jobs", Summary: "Cancel a queued or running job.",
 			Permission: "job.cancel",
+		},
+		{
+			Method: "POST", Path: "/api/v1/jobs/{id}/retry", Handler: s.handleRetryJob,
+			Tag: "Jobs", Summary: "Retry a dead or failed job.",
+			Permission: "job.write",
 		},
 		{
 			Method: "POST", Path: "/api/v1/reconcile", Handler: s.handleReconcile,
@@ -677,6 +713,13 @@ func (s *Server) routes() []Route {
 			},
 		},
 		{
+			Method: "GET", Path: "/api/v1/backups/{id}/download", Handler: s.handleDownloadBackup,
+			Tag: "Backups", Summary: "Download an encrypted backup archive.",
+			Detail:     "Requires a recent second factor and writes a fail-closed audit record before streaming the archive bytes.",
+			Permission: "backup.read",
+			StepUp:     true,
+		},
+		{
 			Method: "DELETE", Path: "/api/v1/backups/{id}", Handler: s.handleDeleteBackup,
 			Tag: "Backups", Summary: "Delete an archive and its file.",
 			Permission: "backup.create",
@@ -702,7 +745,7 @@ func (s *Server) routes() []Route {
 		{
 			Method: "POST", Path: "/api/v1/consumers", Handler: s.handleCreateConsumer,
 			Tag: "Consumers", Summary: "Register a sink.",
-			Permission: "key.write",
+			Permission: "key.reveal",
 			Body: []Field{
 				{Name: "name", Type: "string", Description: "How the sink is recognised.", Required: true},
 				{Name: "kind", Type: "string", Description: "file_drop, webhook, vault_kv, kubernetes_secret, or env_export.", Required: true},
@@ -712,15 +755,25 @@ func (s *Server) routes() []Route {
 			},
 		},
 		{
+			Method: "PATCH", Path: "/api/v1/consumers/{id}", Handler: s.handleUpdateConsumer,
+			Tag: "Consumers", Summary: "Update a sink's name, settings, or enabled state.",
+			Permission: "key.reveal",
+			Body: []Field{
+				{Name: "name", Type: "string", Description: "Replacement name."},
+				{Name: "config", Type: "object", Description: "Replacement sink-specific settings."},
+				{Name: "enabled", Type: "boolean", Description: "Whether rotations deliver to it."},
+			},
+		},
+		{
 			Method: "POST", Path: "/api/v1/consumers/{id}/deliver", Handler: s.handleDeliverConsumer,
 			Tag: "Consumers", Summary: "Deliver the current private key now.",
-			Permission: "key.write",
+			Permission: "key.reveal",
 		},
 		{
 			Method: "POST", Path: "/api/v1/consumers/{id}/rebind", Handler: s.handleRebindConsumer,
 			Tag: "Consumers", Summary: "Give a sink a different key.",
 			Detail:     "Delivers the key first and records the new binding only when delivery succeeds, so a sink is never listed as holding a key it was not given. This is how the interface deploys a private key to several clients at once.",
-			Permission: "key.write",
+			Permission: "key.reveal",
 			Body: []Field{
 				{Name: "key_id", Type: "uuid", Description: "The key to deliver and bind.", Required: true},
 			},
@@ -729,7 +782,7 @@ func (s *Server) routes() []Route {
 		{
 			Method: "DELETE", Path: "/api/v1/consumers/{id}", Handler: s.handleDeleteConsumer,
 			Tag: "Consumers", Summary: "Delete a sink.",
-			Permission: "key.write",
+			Permission: "key.reveal",
 		},
 		{
 			Method: "GET", Path: "/api/v1/webhooks", Handler: s.handleListWebhooks,
@@ -761,6 +814,11 @@ func (s *Server) routes() []Route {
 		{
 			Method: "DELETE", Path: "/api/v1/webhooks/{id}", Handler: s.handleDeleteWebhook,
 			Tag: "Events", Summary: "Delete a subscription.",
+			Permission: "webhook.write",
+		},
+		{
+			Method: "POST", Path: "/api/v1/webhooks/{id}/test", Handler: s.handleTestWebhook,
+			Tag: "Events", Summary: "Send a test event to a subscription immediately.",
 			Permission: "webhook.write",
 		},
 		{
@@ -814,8 +872,24 @@ func (s *Server) routes() []Route {
 				{Name: "actor", Type: "string", Description: "Filter by actor name."},
 				{Name: "resource_type", Type: "string", Description: "Filter by resource type.", Repeatable: true},
 				{Name: "outcome", Type: "string", Description: "success or failure.", Repeatable: true},
-				{Name: "since", Type: "string", Description: "RFC 3339 lower bound."},
+				{Name: "since", Type: "string", Description: "RFC 3339 or YYYY-MM-DD lower bound."},
+				{Name: "until", Type: "string", Description: "RFC 3339 or YYYY-MM-DD upper bound."},
 				{Name: "limit", Type: "integer", Description: "Page size."},
+			},
+		},
+		{
+			Method: "GET", Path: "/api/v1/audit/export", Handler: s.handleExportAudit,
+			Tag: "Audit", Summary: "Export filtered audit events as JSON or CSV.",
+			Permission: "audit.export",
+			Query: []Param{
+				{Name: "format", Type: "string", Description: "json (default) or csv."},
+				{Name: "action", Type: "string", Description: "Filter by action.", Repeatable: true},
+				{Name: "actor", Type: "string", Description: "Filter by actor name."},
+				{Name: "resource_type", Type: "string", Description: "Filter by resource type.", Repeatable: true},
+				{Name: "outcome", Type: "string", Description: "success, failure, or denied.", Repeatable: true},
+				{Name: "since", Type: "string", Description: "RFC 3339 or YYYY-MM-DD lower bound."},
+				{Name: "until", Type: "string", Description: "RFC 3339 or YYYY-MM-DD upper bound."},
+				{Name: "limit", Type: "integer", Description: "Maximum rows to export (up to 1000)."},
 			},
 		},
 		{

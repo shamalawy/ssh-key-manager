@@ -210,6 +210,34 @@ func (s *Webhooks) SetEnabled(ctx context.Context, tenantID, id uuid.UUID, enabl
 	return nil
 }
 
+// RecordImmediateDelivery records a synchronous one-off delivery outcome
+// (such as a test webhook ping) without queuing it for background retries.
+func (s *Webhooks) RecordImmediateDelivery(ctx context.Context, id, webhookID uuid.UUID, event string, payload []byte, statusCode int, response string, ok bool) (*WebhookDelivery, error) {
+	state := DeliveryFailed
+	var deliveredAt any
+	if ok {
+		state = DeliveryDelivered
+		deliveredAt = time.Now()
+	}
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		INSERT INTO webhook_deliveries
+			(id, webhook_id, event, payload, state, attempts, status_code, response, next_retry_at, delivered_at)
+		VALUES ($1, $2, $3, $4, $5, 1, $6, $7, NULL, $8)
+		RETURNING id, webhook_id, event, payload, state, attempts, status_code,
+			response, next_retry_at, created_at, delivered_at`,
+		id, webhookID, event, payload, state, nullableInt(statusCode), truncate(response, 2000), deliveredAt)
+
+	d, err := scanDelivery(row)
+	if err != nil {
+		return nil, fmt.Errorf("store: recording immediate webhook delivery: %w", err)
+	}
+	return d, nil
+}
+
 // QueueDelivery records an event to be sent.
 func (s *Webhooks) QueueDelivery(ctx context.Context, webhookID uuid.UUID, event string, payload []byte) (*WebhookDelivery, error) {
 	row := s.pool.QueryRow(ctx, `

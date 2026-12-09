@@ -331,6 +331,9 @@ func (s *Keys) Update(ctx context.Context, tenantID, id uuid.UUID, name, descrip
 		return nil, fmt.Errorf("%w: key %s", ErrNotFound, id)
 	}
 	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: a key named %q already exists", ErrConflict, name)
+		}
 		return nil, fmt.Errorf("store: updating key: %w", err)
 	}
 	return k, nil

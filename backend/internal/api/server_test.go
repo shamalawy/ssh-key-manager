@@ -369,3 +369,132 @@ func TestHandleSchedulerStatusPermission(t *testing.T) {
 		t.Fatalf("status with job.read = %d, want 200: %s", wAllowed.Code, wAllowed.Body.String())
 	}
 }
+
+func withSubj(r *http.Request, perms ...authz.Permission) *http.Request {
+	subj := authz.NewSubject(uuid.New(), uuid.New(), "tester", perms, nil, nil)
+	return r.WithContext(context.WithValue(r.Context(), subjectKey, subj))
+}
+
+func withID(r *http.Request, key, val string) *http.Request {
+	r.SetPathValue(key, val)
+	return r
+}
+
+func TestHandleUpdateCredentialValidation(t *testing.T) {
+	s := &Server{}
+	id := uuid.New().String()
+
+	// Permission denied without credential.write
+	req := withSubj(withID(httptest.NewRequest(http.MethodPatch, "/api/v1/credentials/"+id,
+		strings.NewReader(`{"name":"x"}`)), "id", id), authz.PermCredentialRead)
+	w := httptest.NewRecorder()
+	s.handleUpdateCredential(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("missing credential.write returned %d, want 403", w.Code)
+	}
+
+	// Conflicting secret + key_id rejected
+	keyID := uuid.New().String()
+	req2 := withSubj(withID(httptest.NewRequest(http.MethodPatch, "/api/v1/credentials/"+id,
+		strings.NewReader(`{"secret":"abc","key_id":"`+keyID+`"}`)), "id", id), authz.PermCredentialWrite)
+	w2 := httptest.NewRecorder()
+	s.handleUpdateCredential(w2, req2)
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("secret+key_id returned %d, want 400: %s", w2.Code, w2.Body.String())
+	}
+}
+
+func TestHandleUpdateConsumerRequiresKeyReveal(t *testing.T) {
+	s := &Server{}
+	id := uuid.New().String()
+
+	req := withSubj(withID(httptest.NewRequest(http.MethodPatch, "/api/v1/consumers/"+id,
+		strings.NewReader(`{"name":"new-name"}`)), "id", id), authz.PermKeyWrite)
+	w := httptest.NewRecorder()
+	s.handleUpdateConsumer(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("missing key.reveal returned %d, want 403", w.Code)
+	}
+}
+
+func TestHandleUpdatePolicyRequiresRotationWrite(t *testing.T) {
+	s := &Server{}
+	id := uuid.New().String()
+
+	req := withSubj(withID(httptest.NewRequest(http.MethodPatch, "/api/v1/rotation-policies/"+id,
+		strings.NewReader(`{"enabled":false}`)), "id", id), authz.PermRotationRead)
+	w := httptest.NewRecorder()
+	s.handleUpdatePolicy(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("missing rotation.write returned %d, want 403", w.Code)
+	}
+}
+
+func TestHandleAuditDateAndExportValidation(t *testing.T) {
+	s := &Server{}
+
+	reqBadSince := withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/audit?since=not-a-date", nil), authz.PermAuditRead)
+	w := httptest.NewRecorder()
+	s.handleListAudit(w, reqBadSince)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid since returned %d, want 400", w.Code)
+	}
+
+	reqDeniedExport := withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/audit/export?format=csv", nil), authz.PermAuditRead)
+	w2 := httptest.NewRecorder()
+	s.handleExportAudit(w2, reqDeniedExport)
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("export without audit.export returned %d, want 403", w2.Code)
+	}
+
+	reqBadFmt := withSubj(httptest.NewRequest(http.MethodGet, "/api/v1/audit/export?format=xml", nil), authz.PermAuditExport)
+	w3 := httptest.NewRecorder()
+	s.handleExportAudit(w3, reqBadFmt)
+	if w3.Code != http.StatusBadRequest {
+		t.Fatalf("invalid format returned %d, want 400", w3.Code)
+	}
+
+	for _, unsafe := range []string{"=CMD()", "+SUM(1,2)", "-1+1", "@eval", "\tfoo"} {
+		if got := csvSafe(unsafe); !strings.HasPrefix(got, "'") {
+			t.Errorf("csvSafe(%q) = %q, expected leading apostrophe", unsafe, got)
+		}
+	}
+	if got := csvSafe("alice"); got != "alice" {
+		t.Errorf("csvSafe(alice) = %q, want alice", got)
+	}
+}
+
+func TestWebhookHeaderValidationAndTestPermission(t *testing.T) {
+	s := &Server{}
+	id := uuid.New().String()
+
+	reqBadHdr := withSubj(httptest.NewRequest(http.MethodPost, "/api/v1/webhooks",
+		strings.NewReader(`{"name":"h","url":"https://example.com","headers":{"X-Bad\r\n":"v"}}`)),
+		authz.PermWebhookWrite)
+	w := httptest.NewRecorder()
+	s.handleCreateWebhook(w, reqBadHdr)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("CRLF header returned %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	reqTestDenied := withSubj(withID(httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/"+id+"/test", nil), "id", id),
+		authz.PermWebhookRead)
+	w2 := httptest.NewRecorder()
+	s.handleTestWebhook(w2, reqTestDenied)
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("test webhook without webhook.write returned %d, want 403", w2.Code)
+	}
+}
+
+func TestHandleRetryJobRequiresJobWrite(t *testing.T) {
+	s := &Server{}
+	id := uuid.New().String()
+
+	req := withSubj(withID(httptest.NewRequest(http.MethodPost, "/api/v1/jobs/"+id+"/retry", nil), "id", id),
+		authz.PermJobRead)
+	w := httptest.NewRecorder()
+	s.handleRetryJob(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("retry without job.write returned %d, want 403", w.Code)
+	}
+}

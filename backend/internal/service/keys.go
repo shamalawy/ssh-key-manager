@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -380,9 +381,39 @@ func (s *KeyService) List(ctx context.Context, subject *authz.Subject, f store.K
 // Update changes a key's metadata.
 func (s *KeyService) Update(ctx context.Context, subject *authz.Subject, id uuid.UUID, name, description string, tags []string, expiresAt *time.Time) (*store.Key, error) {
 	if err := subject.Require(authz.PermKeyWrite); err != nil {
+		s.denied(ctx, subject, audit.ActionKeyUpdate, id.String(), err)
 		return nil, err
 	}
-	return s.keys.Update(ctx, subject.TenantID, id, name, description, tags, expiresAt)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("service: a key name is required")
+	}
+
+	existing, err := s.keys.Get(ctx, subject.TenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if !subject.InScope(existing.Tags) {
+		return nil, fmt.Errorf("%w: key %s", authz.ErrOutOfScope, existing.Name)
+	}
+
+	updated, err := s.keys.Update(ctx, subject.TenantID, id, name, description, tags, expiresAt)
+	if err != nil {
+		return nil, err
+	}
+
+	s.log(ctx, subject, audit.Event{
+		Action:       audit.ActionKeyUpdate,
+		ResourceType: "key",
+		ResourceID:   &updated.ID,
+		ResourceName: updated.Name,
+		Detail: map[string]any{
+			"previous_name": existing.Name,
+			"tags":          updated.Tags,
+			"expires_at":    updated.ExpiresAt,
+		},
+	})
+	return updated, nil
 }
 
 // SetStatus moves a key through its lifecycle.
